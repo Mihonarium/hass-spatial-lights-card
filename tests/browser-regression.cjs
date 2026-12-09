@@ -156,3 +156,41 @@ test('large plan keeps floating controls bounded when viewport shrinks',async t=
   assert.deepEqual(await selection(page),[ids[0]]);
   assert.deepEqual(errors,[]);
 });
+
+test('replacing an existing plan through the setup wizard is transactional until geometry Apply',async t=>{
+  const {page,errors}=await fixture(t);
+  await page.evaluate(()=>{
+    const editor=document.createElement('spatial-light-color-card-editor');
+    editor._haElementsLoaded=true;
+    editor.setConfig({entities:['light.a'],positions:{'light.a':{x:22,y:33}},title:'Existing layout'});
+    editor.hass=window.makeHass();
+    document.querySelector('main').append(editor);
+    window.editor=editor;
+  });
+  const setup=page.locator('.setup-dialog'),modal=page.locator('.geometry-editor-dialog');
+  const openDraw=async()=>{
+    // The button may be inside a collapsed visual-editor section; invoke
+    // the same entry point, then exercise the real wizard controls.
+    await page.evaluate(()=>window.editor._openSetupWizard());
+    await setup.locator('[data-setup-mode="draw"]').click();
+    page.once('dialog',d=>d.accept());
+    await setup.locator('#setupApply').click();
+    await modal.waitFor();
+  };
+  const original=await page.evaluate(()=>JSON.stringify(window.editor._config));
+  await openDraw();
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.editor._config)),original);
+  assert.equal(await page.evaluate(()=>window.configEvents.length),0);
+  await modal.locator('[data-ge-action="cancel"]').click();
+  await modal.waitFor({state:'detached'});
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.editor._config)),original);
+  await openDraw();
+  page.once('dialog',d=>d.accept()); // accept approximate positions
+  await modal.locator('[data-ge-action="apply"]').click();
+  await modal.waitFor({state:'detached'});
+  const config=await page.evaluate(()=>window.configEvents.at(-1));
+  assert.equal(config.title,'Existing layout');
+  assert.deepEqual(config.entities,['light.a','light.b','light.c']);
+  assert.equal(await page.evaluate(()=>window.configEvents.length),1);
+  assert.deepEqual(errors,[]);
+});

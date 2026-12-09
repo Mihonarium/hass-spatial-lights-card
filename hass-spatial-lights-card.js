@@ -12788,7 +12788,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       '<div class="setup-fields"></div>'+(this._config.setup_pending||!(this._config.entities||[]).length&&!this._config.floorplan_geometry&&!this._config.easy_floorplan_source?'<label class="setup-multi"><input id="setupMultiSelect" type="checkbox"> Show optional multi-select button</label>':'')+'<p class="setup-message" role="status"></p><div class="setup-bottom"><button data-setup-close type="button">Cancel</button><button type="button" id="setupApply" disabled>Continue</button></div>';
     root.appendChild(dialog);
     const q=k=>dialog.querySelector(k),fields=q('.setup-fields'),message=q('.setup-message'),apply=q('#setupApply');
-    let mode=null,imageData=null,ratio=null,source=null,loading=false,modeVersion=0,fileVersion=0;
+    let mode=null,imageData=null,ratio=null,source=null,loading=false,modeVersion=0,fileVersion=0,linkRequest=0;
     const states=this._hass?.states||{},registry=this._hass?.entities||{},devices=this._hass?.devices||{},areaMap=this._hass?.areas||{};
     const available=Object.keys(states).filter(id=>id.startsWith('light.')&&states[id]?.state!=='unavailable'&&!Array.isArray(states[id]?.attributes?.entity_id)&&!states[id]?.attributes?.is_hue_group&&registry[id]?.platform!=='group').sort();
     const current=new Set(this._config.entities||[]);
@@ -12809,11 +12809,13 @@ class SpatialLightColorCardEditor extends HTMLElement {
         fields.innerHTML='<label>Dashboard URL path<input id="setupDashboard" value="'+esc(window.location.pathname.split('/').filter(Boolean)[0]||'lovelace')+'"></label><button type="button" id="setupFind">Find floor plans</button><label>Source<select id="setupSource" disabled></select></label><label>Floor<select id="setupFloor" disabled></select></label>';
         apply.disabled=true;
         q('#setupFind').onclick=async()=>{
+          const request=++linkRequest;
+          const valid=()=>dialog.isConnected&&modeVersion===version&&linkRequest===request;
           const dashboard=q('#setupDashboard').value.trim().replace(/^\/+|\/+$/g,'');
           const normalized=dashboard==='lovelace'?null:dashboard;
           const select=q('#setupSource'),floor=q('#setupFloor');select.replaceChildren();floor.replaceChildren();select.disabled=true;floor.disabled=true;apply.disabled=true;source=null;
           try{
-            const raw=await this._hass.callWS({type:'lovelace/config',url_path:normalized||null});if(!dialog.isConnected||modeVersion!==version)return;
+            const raw=await this._hass.callWS({type:'lovelace/config',url_path:normalized||null});if(!valid())return;
             const options=(raw.views||[]).flatMap((v,i)=>C.findEasyFloorplanCards(v).map((c,j)=>({...c,view:v.path||String(i),card_index:j,label:(v.title||v.path||i)+' / '+c.label})));
             if(!options.length){setMessage('No Easy Floorplan cards found in this dashboard.');return;}
             options.forEach((c,i)=>{const o=document.createElement('option');o.value=i;o.textContent=c.label;select.appendChild(o);});select.disabled=false;
@@ -12823,15 +12825,15 @@ class SpatialLightColorCardEditor extends HTMLElement {
               const sync=()=>{const selected=fs[Number(floor.value)];source={...(normalized?{dashboard:normalized}:{}),view:c.view,card_index:c.card_index,...(selected?.id!=null?{floor:selected.id}:{})};apply.disabled=!selected;};
               floor.onchange=sync;sync();
             };select.onchange=update;update();setMessage(options.length+' floor plan(s) found.');
-          }catch(err){setMessage('Could not read dashboard: '+String(err.message||err));}
+          }catch(err){if(valid())setMessage('Could not read dashboard: '+String(err.message||err));}
         };q('#setupFind').click();
       }else{
         fields.innerHTML=(id==='image'?'<label>Image URL<input id="setupImageUrl" placeholder="/local/floorplan.png"></label><label>Or choose a PNG, JPG or WebP file<input id="setupImageFile" type="file" accept="image/png,image/jpeg,image/webp"></label><p class="sublabel">Files up to 2 MB are embedded in the card configuration; a /local URL is preferable for large plans.</p>':'')+lightsHtml();
         bindLights();
         if(id==='image')q('#setupImageFile').onchange=async e=>{
           const file=e.target.files?.[0],request=++fileVersion;imageData=null;
-          if(!file)return;
-          if(file.size>2000000){setMessage('Choose a smaller image or use a URL.');return;}
+          if(!file){apply.disabled=false;return;}
+          if(file.size>2000000){setMessage('Choose a smaller image or use a URL.');apply.disabled=false;return;}
           apply.disabled=true;
           const reader=new FileReader();
           const valid=()=>dialog.isConnected&&modeVersion===version&&fileVersion===request;
@@ -12848,7 +12850,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       const ids=[...fields.querySelectorAll('[name=setupLight]:checked')].map(e=>e.value);
       let next={...this._config};
       if(this._config.setup_pending||!current.size&&!this._config.floorplan_geometry&&!this._config.easy_floorplan_source){
-        next={...next,show_matching_scenes:true,show_save_scene:true,show_live_colors:true,selection_shape:'hold_lasso',show_multi_select:!!q('#setupMultiSelect')?.checked,auto_room_detection:true,floating_controls_auto_place:true};
+        next={...next,show_matching_scenes:true,show_save_scene:true,show_live_colors:true,selection_shape:'hold_lasso',show_multi_select:!!q('#setupMultiSelect')?.checked,tap_room_to_select:true,auto_room_detection:true,floating_controls_auto_place:true};
       }
       next.glow_walls=[];next.canvas_elements=[];delete next.selection_zones;
       delete next.setup_pending;delete next.easy_floorplan_source;delete next.easy_floorplan;delete next.easy_floorplan_floor;delete next.floorplan_geometry;delete next.background_image;delete next.aspect_ratio;
@@ -12865,16 +12867,19 @@ class SpatialLightColorCardEditor extends HTMLElement {
         }
       }
       if(!next.entities.includes(next.default_entity))delete next.default_entity;
-      this._config=next;dialog.close();this._fireConfigChanged();this._render();
-      if(mode==='image'||mode==='draw')this._openGeometryEditor(mode==='image'?'place':'wall');
+      dialog.close();
+      // Image/drawing setup remains a draft until Apply in the geometry
+      // editor. Cancelling or pressing Escape leaves the previous layout intact.
+      if(mode==='image'||mode==='draw'){this._openGeometryEditor(mode==='image'?'place':'wall',next);return;}
+      this._config=next;this._fireConfigChanged();this._render();
     };
     dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
   }
 
-  _openGeometryEditor(initialMode='move') {
-    if(this._config.easy_floorplan_source||this.shadowRoot.querySelector('.geometry-editor-dialog[open]'))return;
+  _openGeometryEditor(initialMode='move',baseConfig=this._config) {
+    if(baseConfig.easy_floorplan_source||this.shadowRoot.querySelector('.geometry-editor-dialog[open]'))return;
     const root=this.shadowRoot,C=SpatialLightColorCard,esc=v=>this._esc(v??'');
-    let draft=C.geometryEditorDraft(this._config),undo=[],redo=[],selected=null,mode=initialMode,drag=null,vertices=[];
+    let draft=C.geometryEditorDraft(baseConfig),undo=[],redo=[],selected=null,mode=initialMode,drag=null,vertices=[];
     let placementId='',identifying=false;
     const clone=v=>JSON.parse(JSON.stringify(v));
     const dialog=document.createElement('dialog');
@@ -13147,7 +13152,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       if(action==='apply'){
         const remaining=C.geometryPlacementQueue(draft).length;
         if(remaining&&!window.confirm(remaining+' light(s) still have approximate grid positions. Apply anyway?'))return;
-        try{this._config=C.geometryEditorConfig(draft,this._config);dialog.close();this._fireConfigChanged();this._render();}
+        try{this._config=C.geometryEditorConfig(draft,baseConfig);dialog.close();this._fireConfigChanged();this._render();}
         catch(err){setMessage(String(err.message||err));}
         return;
       }

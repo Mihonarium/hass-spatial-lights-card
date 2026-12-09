@@ -183,6 +183,59 @@ The compact/centered mobile layout, optional power and undo/redo controls from m
 
 Development regression checks: `node --test tests/*.test.cjs`. Live browser and Home Assistant integration testing is still required.
 
+
+## Guided setup and selection controls
+
+The visual editor now offers **Layout setup wizard**: link an existing Easy Floorplan card, choose a floor-plan image, draw a plan, arrange selected lights automatically by Home Assistant area, or start with a freeform canvas. The wizard can replace an existing layout only after confirmation. New setups enable hold-to-lasso, live colours, scene discovery/saving, auto room detection and optional floating-panel placement. The multi-select button is separately optional.
+
+```yaml
+selection_shape: hold_lasso
+show_multi_select: true           # optional tap-to-add/remove button
+tap_room_to_select: true
+auto_room_detection: true        # use enclosed spaces in the walls
+relative_brightness: true        # optional proportional dimming
+show_save_scene: true            # persistent HA scenes for the selection
+floating_controls_auto_place: true
+script_buttons:
+  - script.flash_lights
+  - script: script.wind_down
+    name: Wind down
+```
+
+- **Multi-select:** tap the button to enter/exit additive selection; single taps add/remove individual fixtures. Long-press still opens more-info.
+- **Room detection:** explicitly drawn or imported room polygons take precedence. Otherwise closed wall boundaries identify enclosed spaces. Doors are treated as walls for room membership; a genuine wall gap may prevent a room from being detected. Use the editor's **Check plan** to find small gaps or duplicate walls.
+- **Protected fixtures:** `group_selection_exclusions` is also editable in each entity's overrides. Selecting a group containing a protected fixture resolves to safe operands rather than sending a command to the whole group. Direct individual selection remains possible. Known but unverifiable group membership is handled conservatively.
+- **Relative brightness:** 100% refers to the brightest selected dimmable light. Other lights preserve their relative levels; the control labels this explicitly. Turning the slider to zero turns those lights off, and the last observed levels are retained for subsequent relative dimming. Leave disabled for the original equal brightness control.
+- **Save scene:** captures the selected physical light entities' current states, including native colour mode, and creates a new persistent Home Assistant scene through the scene configuration API used by HA's own editor. Groups expand into their verified members. Unavailable or unverifiable selections are not saved. The action needs scene configuration permissions and a writable scene configuration; it never silently overwrites an existing scene. Saved scenes appear through normal scene discovery.
+- **Selection scripts:** add/remove and label script buttons under Presets. The script receives the selected entity IDs as its `entity_id` argument. A script can perform arbitrary configured actions; its internal effects are not constrained to those IDs or guaranteed undoable.
+
+### Plan editor improvements
+
+Zoom with the plus/minus and Fit buttons (or Ctrl/Cmd-wheel); Pan mode, middle-drag or Ctrl/Cmd-drag moves the view without moving objects. **Check plan** reports duplicates, zero-length walls, small gaps, unattached openings and misplaced lights. Join and Remove repair individual issues and support editor undo. Repairs are never silently applied. 
+
+### Responsive glow and floating panel
+
+```yaml
+background_image:
+  url: /local/floorplan.png
+  auto_aspect: true
+  size: contain
+glow_renderer: shared
+shared_field_resolution: 384  # optional; default 192, range 96–640
+glow:
+  enabled: true
+  shape: round
+  width: "24%"
+  length: "24%"
+controls_below: false
+floating_controls_draggable: true
+floating_controls_auto_place: true
+```
+
+Percentage glow widths and lengths scale with canvas width; numeric values still mean CSS pixels. Automatic image aspect ratio is opt-in for existing configurations; explicit aspect ratios take precedence. The automatic floating-panel placement scores candidate positions to avoid covering lights, prioritizing selected fixtures. Manual placement overrides automatic placement for the current selection. Neither mode should move the panel during an active slider/wheel/drag gesture.
+
+The shared renderer now computes wall occlusion with scanline shadow spans and retains its linear-RGB accumulation and mask cache. The resolution setting trades spatial detail for CPU and memory. A synthetic V8 mask-generation benchmark (12 lights, 30 wall segments, 384-pixel resolution, three cold solves) measured approximately 3.07 s before versus 1.30 s after the optimization. This is **not** a measurement of frame rate or browser performance. Browser and live Home Assistant testing remain necessary.
+
 ## Installation
 
 ### Via HACS (Recommended)

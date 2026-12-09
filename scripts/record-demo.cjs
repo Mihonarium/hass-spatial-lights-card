@@ -1,156 +1,379 @@
-// Capture the real custom card using mock HA state/service APIs.
-// Run from repo root after installing Playwright and Chromium:
-// node scripts/record-demo.cjs && ffmpeg ... (see CI workflow).
-const {chromium}=require('playwright');
-const {mkdirSync}=require('node:fs');
-const {resolve}=require('node:path');
-const assert=require('node:assert/strict');
+// Records the demo clips of the real card in headless Chromium, next to a simulated Home Assistant.
+//
+//   node scripts/record-demo.cjs hero   demo-out   # ~20 s overview (README hero)
+//   node scripts/record-demo.cjs tour   demo-out   # every selection and scene feature, step by step
+//   node scripts/record-demo.cjs mobile demo-out   # phone layout, touch input
+//   node scripts/record-demo.cjs setup  demo-out   # setup wizard and plan editor
+//   scripts/encode-demo.sh demo-out                # GIF and MP4 from the recorded masters
+//
+// Needs Playwright (npm install --no-save playwright && npx playwright install chromium) and ffmpeg.
+// Options (environment): CHROMIUM_PATH, DEMO_FONT (a .ttf for the page), DEMO_FPS (default 25),
+// DEMO_DPR (default 2), DEMO_STYLE (see scripts/demo/apartment.cjs), DEMO_DRY=1 (no video; stills only),
+// DEMO_RANGE=a-b (record only frames a..b-1 into <story>-part-<a>.mp4; the earlier frames are played
+// through without capturing, so a long story can be recorded in several short runs and joined).
+'use strict';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const { openStage, StopRecording } = require('./demo/stage.cjs');
+const { buildHome } = require('./demo/apartment.cjs');
 
-(async()=>{
-  const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
+const DRY = process.env.DEMO_DRY === '1';
+const FPS = Number(process.env.DEMO_FPS || 25);
+const RANGE = process.env.DEMO_RANGE ? process.env.DEMO_RANGE.split('-').map(Number) : null;
+const DPR = Number(process.env.DEMO_DPR || 2);
+const STYLE = process.env.DEMO_STYLE || 'night';
+
+const living = n => 'light.living_' + n;
+
+// Shared moves -------------------------------------------------------------------------------------------
+
+// Drag on the mini colour wheel through a list of angles (degrees; 0 = right, negative = up).
+async function wheelDrag(stage, angles, { radius = 0.62, ms = 1500, approach } = {}) {
+  const w = await stage.box('#colorWheelMini');
+  const r = Math.min(w.w, w.h) / 2 * radius;
+  const pts = [];
+  for (let k = 0; k < angles.length - 1; k++) {
+    const from = angles[k], to = angles[k + 1], steps = Math.max(4, Math.round(Math.abs(to - from) / 6));
+    for (let i = k ? 1 : 0; i <= steps; i++) {
+      const a = (from + (to - from) * i / steps) * Math.PI / 180;
+      pts.push([w.cx + Math.cos(a) * r, w.cy + Math.sin(a) * r]);
+    }
+  }
+  await stage.drag(pts, { ms, approach, release: 160 });
+}
+
+async function slide(stage, selector, toFraction, { ms = 800, approach } = {}) {
+  const s = await stage.box(selector);
+  const value = await stage.page.evaluate(sel => {
+    const el = window.demo.card.shadowRoot.querySelector(sel);
+    return (el.value - el.min) / (el.max - el.min);
+  }, selector);
+  const pad = s.h / 2, x = f => s.x + pad + (s.w - 2 * pad) * f;
+  await stage.drag([[x(value), s.cy], [x(toFraction), s.cy]], { ms, approach, release: 140 });
+}
+
+async function clickIn(stage, selector, options) {
+  const b = await stage.box(selector);
+  await stage.click(b.cx, b.cy, options);
+}
+
+async function expectSelected(stage, expected, what) {
+  const got = await stage.selected();
+  const want = [...expected].sort();
+  assert.deepEqual(got, want, what + ': selected ' + JSON.stringify(got));
+}
+
+// A hand-drawn loop around the dining table (plan units), a little over one turn.
+function tableLoop(scale = 1) {
+  const pts = [];
+  for (let deg = 150; deg <= 150 + 385; deg += 14) {
+    const a = deg * Math.PI / 180;
+    pts.push([870 + scale * 168 * Math.cos(a) * (1 + 0.06 * Math.sin(3 * a)), 335 + scale * 108 * Math.sin(a) * (1 + 0.05 * Math.cos(2 * a))]);
+  }
+  return pts;
+}
+const PENDANTS = ['light.dining_pendant_1', 'light.dining_pendant_2'];
+
+const roomLights = (home, prefix) => home.lights.map(l => l.id).filter(id => id.startsWith('light.' + prefix));
+
+// Stories ------------------------------------------------------------------------------------------------
+
+async function hero(stage, home, check) {
+  await stage.captionNow('Your lights, on your floor plan');
+  await stage.showCursorAt(760, 520);
+  await stage.wait(1300);
+  await check('01-start');
+
+  // Drag a box around the living room.
+  await stage.caption('Drag a box to select lights');
+  await stage.drag([await stage.at(52, 52), await stage.at(628, 458)], { ms: 850, approach: 620 });
+  await expectSelected(stage, roomLights(home, 'living_'), 'box');
+  await stage.wait(350);
+  await check('02-box');
+
+  // Colour wheel: the whole selection follows live.
+  await stage.caption('Change their color together');
+  await wheelDrag(stage, [28, -112, -66], { ms: 2100 });
+  await stage.wait(300);
+  await check('03-color');
+
+  // Dim.
+  await stage.caption('Dim them together, keeping their balance');
+  await slide(stage, '#brightnessSlider', 0.38, { ms: 750 });
+  await stage.wait(650);
+  await check('04-dim');
+
+  // Tap a room.
+  await stage.caption('Tap a room to select all of it');
+  await stage.click(...await stage.at(760, 215), { after: 420 });
+  await expectSelected(stage, roomLights(home, 'kitchen_').concat(roomLights(home, 'dining_')), 'room tap');
+  await clickIn(stage, '.color-preset[data-preset-color="#45d6b5"]', { after: 520 });
+  await check('05-room');
+
+  // Hold, then lasso an irregular group across rooms.
+  await stage.caption('Hold, then draw around any group');
+  const pts = [];
+  for (const p of tableLoop()) pts.push(await stage.at(...p));
+  await stage.drag(pts, { ms: 1500, hold: 430, approach: 520 });
+  await expectSelected(stage, PENDANTS, 'lasso');
+  await clickIn(stage, '.color-preset[data-preset-color="#ffb46b"]', { after: 480 });
+  await check('06-lasso');
+
+  // A door opens: its contact sensor changes, the light spills through.
+  await stage.caption('When a door opens, light spills through');
+  await stage.moveTo(...await stage.at(600, 700), 520);
+  await stage.wait(250);
+  await stage.external('binary_sensor.bedroom_door', 'on');
+  await stage.wait(1500);
+  await check('07-door');
+
+  await stage.click(...await stage.at(18, 300), { after: 300 });
+  await expectSelected(stage, [], 'deselect');
+  await stage.caption('Spatial Lights Card for Home Assistant');
+  await stage.wait(1500);
+  await check('08-end');
+}
+
+async function tour(stage, home, check) {
+  const steps = 10;
+  let n = 0;
+  const step = text => stage.caption(text, (++n) + ' / ' + steps);
+  const livingIds = roomLights(home, 'living_');
+
+  await stage.captionNow('Your lights, on your floor plan');
+  await stage.showCursorAt(760, 520);
+  await stage.wait(1500);
+
+  await step('Drag a box around lights to select them');
+  await stage.drag([await stage.at(52, 52), await stage.at(628, 458)], { ms: 950, approach: 650 });
+  await expectSelected(stage, livingIds, 'box');
+  await stage.wait(900);
+  await check('01-box');
+
+  await step('Turn the color wheel: the whole selection follows');
+  await wheelDrag(stage, [28, -112, -66], { ms: 2400 });
+  await stage.wait(700);
+  await check('02-color');
+
+  await step('Dim the group: every light keeps its share');
+  await slide(stage, '#brightnessSlider', 0.36, { ms: 900 });
+  await stage.wait(1100);
+  await check('03-dim');
+
+  await step('Undo and redo any change');
+  await clickIn(stage, '#undoBtn', { after: 750 });
+  await clickIn(stage, '#undoBtn', { after: 850 });
+  await check('04-undo');
+  await clickIn(stage, '#redoBtn', { after: 750 });
+  await clickIn(stage, '#redoBtn', { after: 850 });
+  await check('04-redo');
+
+  await step('Tap a room to select all its lights');
+  await stage.click(...await stage.at(760, 215), { after: 700 });
+  await expectSelected(stage, roomLights(home, 'kitchen_').concat(roomLights(home, 'dining_')), 'room tap');
+  await slide(stage, '#temperatureSlider', 0.62, { ms: 900 });
+  await stage.wait(900);
+  await check('05-room');
+
+  await step('Hold still, then draw a lasso around any group');
+  const pts = [];
+  for (const p of tableLoop()) pts.push(await stage.at(...p));
+  await stage.drag(pts, { ms: 1700, hold: 520, approach: 620 });
+  await expectSelected(stage, PENDANTS, 'lasso');
+  await stage.wait(500);
+  await clickIn(stage, '.color-preset[data-preset-color="#ffb46b"]', { after: 800 });
+  await check('06-lasso');
+
+  await step('Multi-select: add or remove single lights');
+  await stage.click(...await stage.at(18, 600), { after: 250 });
+  await clickIn(stage, '#multiSelectToggle', { after: 500 });
+  const accents = ['studio_accent_2', 'studio_accent_1', 'kids_night', 'bath_tub'];
+  for (const id of accents) await stage.click(...await stage.light(id), { after: 380 });
+  await expectSelected(stage, accents.map(id => 'light.' + id), 'multi-select');
+  await clickIn(stage, '.color-preset[data-preset-color="#8b6cff"]', { after: 900 });
+  await check('07-multi');
+  await clickIn(stage, '#multiSelectToggle', { after: 400 });
+
+  await step('Save how the selected lights look as a scene');
+  await stage.click(...await stage.at(520, 330), { after: 800 });
+  await expectSelected(stage, livingIds, 'living room tap');
+  const save = await stage.box('[data-save-light-scene]');
+  await stage.pressVisual(save.cx, save.cy);
+  await stage.promptDialog({ title: 'homeassistant.local:8123 says', message: 'Save 8 lights as a Home Assistant scene:', value: 'Late night', typed: () => check('08-naming') });
+  await stage.page.evaluate(() => { window.demo.promptAnswer = 'Late night'; window.demo.card.shadowRoot.querySelector('[data-save-light-scene]').click(); });
+  await stage.wait(900);
+  assert.ok(await stage.has('[data-matching-scene="scene.late_night"]'), 'the saved scene is listed');
+  await check('08-saved');
+
+  await step('Recall the scenes that match the selection');
+  await clickIn(stage, '[data-matching-scene="scene.living_room_bright"]', { after: 1100 });
+  await check('09-bright');
+  await clickIn(stage, '[data-matching-scene="scene.living_room_movie_night"]', { after: 1300 });
+  await check('09-movie');
+  await clickIn(stage, '[data-matching-scene="scene.late_night"]', { after: 1200 });
+  await check('09-late');
+
+  await step('Doors follow their sensors, and so does the light');
+  await stage.click(...await stage.at(18, 300), { after: 300 });
+  await expectSelected(stage, [], 'deselect');
+  await stage.moveTo(...await stage.at(640, 720), 600);
+  await stage.wait(350);
+  await stage.external('binary_sensor.bedroom_door', 'on');
+  await stage.wait(1500);
+  await check('10-door-open');
+  await stage.external('binary_sensor.bedroom_door', 'off');
+  await stage.wait(1000);
+  await stage.external('binary_sensor.bedroom_door', 'on');
+  await stage.wait(1300);
+
+  await stage.caption('Spatial Lights Card for Home Assistant');
+  await stage.wait(1800);
+  await check('11-end');
+}
+
+async function mobile(stage, home, check) {
+  const rgbOf = id => stage.page.evaluate(id => window.demo.states()[id].attributes.rgb_color, id);
+  const wheelPoint = async (selector, deg, radius) => {
+    const w = await stage.box(selector), r = Math.min(w.w, w.h) / 2 * radius, a = deg * Math.PI / 180;
+    return [w.cx + Math.cos(a) * r, w.cy + Math.sin(a) * r];
+  };
+
+  await stage.captionNow('The same plan on a phone');
+  await stage.wait(1400);
+  await check('01-start');
+
+  await stage.caption('Tap a room');
+  await stage.click(...await stage.at(320, 235), { after: 700 });
+  await expectSelected(stage, roomLights(home, 'living_'), 'room tap');
+
+  // On touch, the small wheel applies the colour when the finger lifts.
+  await stage.caption('Tap a color');
+  const before = await rgbOf(living('ceiling_1'));
+  await stage.click(...await wheelPoint('#colorWheelMini', -66, 0.62), { hold: 90, after: 800 });
+  assert.notDeepEqual(await rgbOf(living('ceiling_1')), before, 'the tap on the wheel changed the colour');
+  await check('02-color');
+
+  // Holding the small wheel opens the full-screen picker; its colour is applied on release.
+  await stage.caption('Hold the wheel for a bigger one');
+  await stage.wait(250);
+  await stage.click(...await wheelPoint('#colorWheelMini', 150, 0.3), { hold: 560, after: 500 });
+  assert.ok(await stage.has('#colorWheelOverlay.visible'), 'the large picker opened');
+  const from = await wheelPoint('#colorWheelLarge', -150, 0.5), to = await wheelPoint('#colorWheelLarge', 162, 0.74);
+  await stage.drag([from, await wheelPoint('#colorWheelLarge', -178, 0.66), to], { ms: 1300, release: 260 });
+  await stage.wait(250);
+  await check('03-picker');
+  await clickIn(stage, '#colorWheelDoneBtn', { after: 900 });
+  assert.ok(!await stage.has('#colorWheelOverlay.visible'), 'the large picker closed');
+  await check('04-picked');
+
+  await stage.caption('Recall a scene');
+  await clickIn(stage, '[data-matching-scene="scene.living_room_movie_night"]', { after: 1300 });
+  await check('05-scene');
+
+  await stage.caption('Hold, then lasso any group');
+  const pts = [];
+  for (const p of tableLoop(1.14)) pts.push(await stage.at(...p));
+  await stage.drag(pts, { ms: 1500, hold: 480 });
+  await expectSelected(stage, PENDANTS, 'lasso');
+  await stage.wait(300);
+  await clickIn(stage, '.color-preset[data-preset-color="#ff5d8f"]', { after: 800 });
+  await check('06-lasso');
+
+  await stage.caption('Dim');
+  await slide(stage, '#brightnessSlider', 0.3, { ms: 800 });
+  await stage.wait(1000);
+  await check('07-dim');
+
+  await stage.caption('Spatial Lights Card');
+  await stage.wait(1500);
+}
+
+// Guided setup: the wizard and the plan editor from the card's visual editor, on a small home.
+const SETUP_LIGHTS = /^light\.(living_(ceiling_1|ceiling_2|floor_lamp|tv)|kitchen_counter_(1|3)|dining_pendant_1)$/;
+// What Home Assistant hands a newly added card: no lights yet, setup pending. Everything else is the card's default.
+const SETUP_CARD = { type: 'custom:spatial-light-color-card', entities: [], positions: {}, title: '', setup_pending: true };
+
+async function setup(stage, home, check) {
+  const ed = sel => stage.box(sel, 'editor');
+  const press = async (sel, options) => { const b = await ed(sel); await stage.click(b.cx, b.cy, options); };
+  // A point on the editor's plan, as fractions of its drawing area (looked up each time: the area moves when toolbars appear).
+  const plan = async (fx, fy) => { const b = await ed('.geometry-hit'); return [b.x + b.w * fx, b.y + b.h * fy]; };
+
+  // A new card's editor opens the setup wizard by itself: layout, lights, review.
+  await stage.captionNow('A new card starts with a setup wizard');
+  await stage.showCursorAt(700, 640);
+  await stage.wait(1500);
+  assert.ok(await stage.has('.setup-dialog[open]', 'editor'), 'the wizard opened by itself');
+  await check('01-wizard');
+  await press('[data-setup-mode="draw"]', { after: 600 });
+  await press('#setupApply', { after: 900 });
+  await check('02-lights');
+  await press('#setupApply', { after: 900 });
+  await check('02-review');
+  await press('#setupApply', { after: 700 });
+
+  await stage.caption('Draw the walls');
+  const walls = [[[0.1, 0.14], [0.9, 0.14]], [[0.9, 0.14], [0.9, 0.86]], [[0.9, 0.86], [0.1, 0.86]], [[0.1, 0.86], [0.1, 0.14]], [[0.56, 0.14], [0.56, 0.62]]];
+  for (const [a, b] of walls) await stage.drag([await plan(...a), await plan(...b)], { ms: 520, approach: 380, release: 80 });
+  await stage.wait(400);
+  await check('03-walls');
+
+  await stage.caption('Add a door');
+  await press('[data-ge-mode="door"]', { after: 300 });
+  await stage.click(...await plan(0.56, 0.42), { after: 700 });
+  await check('04-door');
+
+  await stage.caption('Tap where each light is');
+  await press('[data-ge-mode="place"]', { after: 500 });
+  // The editor offers the lights one after another: kitchen first, then the living room.
+  const spots = [[0.73, 0.5], [0.66, 0.22], [0.82, 0.22], [0.24, 0.3], [0.42, 0.3], [0.16, 0.76], [0.44, 0.74]];
+  for (const spot of spots) await stage.click(...await plan(...spot), { after: 330 });
+  await stage.wait(500);
+  await check('05-placed');
+
+  await press('[data-ge-action="apply"]', { after: 500 });
+  await stage.caption('Done: your plan and your lights, ready to use');
+  const cfg = await stage.page.evaluate(() => { const c = window.demo.card._config; return { lights: c.entities.length, placed: Object.keys(c.positions).length, walls: c.floorplan_geometry?.walls.length }; });
+  assert.deepEqual(cfg, { lights: 7, placed: 7, walls: 5 }, 'the applied layout');
+  await stage.moveTo(820, 840, 500);
+  await stage.wait(2200);
+  await check('06-applied');
+}
+
+const STORIES = {
+  hero: { run: hero, width: 960, height: 808, config: { show_matching_scenes: false, show_save_scene: false } },
+  tour: { run: tour, width: 960, height: 920 },
+  setup: { run: setup, width: 960, height: 900, editor: true, prepare: home => { home.lights = home.lights.filter(l => SETUP_LIGHTS.test(l.id)); home.scenes = []; home.cardConfig = SETUP_CARD; } },
+  mobile: { run: mobile, width: 390, height: 624, mobile: true, config: { light_size: 16, show_multi_select: false, show_save_scene: false } },
+};
+
+// Runner -------------------------------------------------------------------------------------------------
+
+(async () => {
+  const name = process.argv[2] || 'hero';
+  const out = path.resolve(process.argv[3] || 'demo-out');
+  const story = STORIES[name];
+  if (!story) throw Error('Unknown story "' + name + '". Stories: ' + Object.keys(STORIES).join(', '));
+  fs.mkdirSync(out, { recursive: true });
+  const home = buildHome(STYLE);
+  if (story.prepare) story.prepare(home);
+  Object.assign(home.cardConfig, story.config || {});
+  const stage = await openStage({ home, width: story.width, height: story.height, dpr: DPR, fps: FPS, mobile: !!story.mobile, editor: !!story.editor, range: RANGE });
+  const started = Date.now();
+  const marks = [];
+  const check = async label => {
+    marks.push({ label, at: Number(stage.seconds.toFixed(2)) });
+    if (DRY) await stage.still(path.join(out, name + '-' + label + '.png'));
+  };
   try {
-    const page=await browser.newPage({viewport:{width:1040,height:880},deviceScaleFactor:1});
-    const errors=[];page.on('pageerror',e=>errors.push(e.message));
-    await page.setContent('<!doctype html><meta charset="utf-8"><style>'+
-      '*{box-sizing:border-box}body{margin:0;background:#0b101a;color:#f0f3f8;font:16px system-ui,sans-serif;--primary-background-color:#0b101a;--card-background-color:#111b2b;--primary-text-color:#e4ebf5;--secondary-text-color:#aab8ca;--primary-color:#80b9ff}'+
-      'header{height:70px;display:flex;align-items:center;justify-content:space-between;padding:0 36px;border-bottom:1px solid #223047}header strong{font-size:23px;letter-spacing:-.7px}header span{font-size:13px;color:#91a5c1}main{width:968px;margin:16px auto 0}ha-card,spatial-light-color-card{display:block}ha-card{border:1px solid #28394e;border-radius:12px;overflow:hidden;--ha-card-border-radius:12px}'+
-      '#caption{position:fixed;left:36px;right:36px;bottom:22px;display:flex;align-items:center;gap:16px;background:#111c2b;border:1px solid #2a3d56;border-radius:12px;padding:12px 18px;min-height:66px}#step{font-size:12px;letter-spacing:.12em;font-weight:700;color:#87b9fb;white-space:nowrap}#headline{font-size:21px;font-weight:650;letter-spacing:-.4px}#detail{font-size:13px;color:#a6b8cd;margin-top:3px}'+
-      '#cursor{position:fixed;left:0;top:0;width:24px;height:24px;pointer-events:none;z-index:99999;filter:drop-shadow(0 2px 3px #000);transform:translate(-4px,-3px)}#cursor svg{width:24px;height:24px}#cursor.down::after{content:"";position:absolute;width:34px;height:34px;top:-12px;left:-12px;border:2px solid #bde5ff;border-radius:50%;box-shadow:0 0 12px #70b5ff}'+
-      '</style><header><strong>Spatial Lights</strong><span>ACTUAL CARD · SIMULATED HOME</span></header><main></main><div id="caption"><span id="step"></span><div><div id="headline"></div><div id="detail"></div></div></div><div id="cursor" hidden><svg viewBox="0 0 24 24"><path d="M3 2 3 20 8 15 12 22 15 20 11 13 19 13Z" fill="#fff" stroke="#101827" stroke-width="1.5"/></svg></div>');
-    await page.evaluate(()=>{
-      for(const name of ['ha-card','ha-icon','ha-entity-picker','ha-picture-upload','ha-switch']){
-        if(!customElements.get(name))customElements.define(name,class extends HTMLElement{});
-      }
-      const cursor=document.getElementById('cursor');
-      window.addEventListener('pointermove',e=>{cursor.hidden=false;cursor.style.left=e.clientX+'px';cursor.style.top=e.clientY+'px';},true);
-      window.addEventListener('pointerdown',()=>cursor.classList.add('down'),true);
-      window.addEventListener('pointerup',()=>cursor.classList.remove('down'),true);
-    });
-    await page.addScriptTag({path:resolve(__dirname,'../hass-spatial-lights-card.js')});
-    const fixtures=[
-      ['living_left',135,112,235,[255,183,107]],['living_ceiling',250,125,240,[255,205,149]],['living_right',380,120,160,[255,166,99]],['living_lamp',100,225,150,[255,130,76]],['living_strip',390,245,120,[255,140,173]],
-      ['kitchen_1',540,80,220,[255,215,161]],['kitchen_2',680,80,210,[255,215,161]],['dining',600,195,180,[255,176,102]],
-      ['office_1',800,92,180,[113,172,255]],['office_2',930,115,185,[143,99,255]],['desk',890,235,150,[84,169,255]],
-      ['bed_left',105,395,160,[255,165,100]],['bed_right',335,395,150,[255,140,114]],['bed_ceiling',220,465,100,[255,152,113]],
-      ['hall_1',460,330,120,[255,204,150]],['hall_2',460,470,120,[255,204,150]],
-      ['bath_1',610,395,190,[181,227,255]],['bath_2',610,475,150,[181,227,255]],
-      ['studio_1',790,385,190,[174,111,255]],['studio_2',930,390,180,[255,103,176]],['studio_3',860,480,110,[139,99,255]]
-    ];
-    await page.evaluate(fixtures=>{
-      const width=1000,height=550,ids=fixtures.map(f=>'light.'+f[0]);
-      const positions=Object.fromEntries(fixtures.map(([name,x,y])=>['light.'+name,{x:100*x/width,y:100*y/height}]));
-      const rect=(name,l,t,r,b,color)=>({name,points:[{x:l,y:t},{x:r,y:t},{x:r,y:b},{x:l,y:b}],showName:false,color,opacity:.28});
-      const wall=(x1,y1,x2,y2)=>({x1,y1,x2,y2,thickness:5});
-      const furniture=(type,x,y,w,h,angle=0,color='#798a9f')=>({type,x,y,w,h,angle,color});
-      const plan={width,height,skin:'default',
-        areas:[rect('Living',25,25,430,300,'#3e4854'),rect('Kitchen',430,25,735,300,'#394b55'),rect('Office',735,25,975,300,'#34455a'),rect('Bedroom',25,300,400,525,'#554853'),rect('Hall',400,300,520,525,'#394352'),rect('Bath',520,300,700,525,'#365666'),rect('Studio',700,300,975,525,'#423d57')],
-        walls:[wall(25,25,975,25),wall(975,25,975,525),wall(975,525,25,525),wall(25,525,25,25),wall(25,300,975,300),wall(430,25,430,300),wall(735,25,735,300),wall(400,300,400,525),wall(520,300,520,525),wall(700,300,700,525)],
-        openings:[{type:'passage',x:440,y:300,length:65,angle:0},{type:'door',x:400,y:410,length:58,angle:90},{type:'door',x:520,y:410,length:58,angle:90},{type:'door',x:760,y:300,length:60,angle:0},{type:'door',x:700,y:470,length:55,angle:90},{type:'window',x:230,y:25,length:170,angle:0},{type:'window',x:850,y:25,length:120,angle:0},{type:'window',x:200,y:525,length:120,angle:0}],
-        furniture:[furniture('sofa',250,175,205,75,0),furniture('coffee-table',250,242,80,42),furniture('plant',55,60,35,35),furniture('tv',250,280,140,24),furniture('table',600,195,135,90),furniture('counter',570,45,245,35),furniture('sink',665,45,48,26),furniture('desk',865,195,140,65),furniture('chair',865,240,45,45),furniture('bed',220,410,150,150),furniture('wardrobe',75,480,75,35),furniture('shower',660,340,56,65),furniture('toilet',550,470,44,55),furniture('sofa',850,438,170,65),furniture('plant',940,490,35,35)],
-        texts:[['LIVING',225,49],['KITCHEN / DINING',580,122],['OFFICE',855,49],['BEDROOM',210,327],['HALL',460,512],['BATH',610,327],['STUDIO',840,327]].map(([text,x,y])=>({text,x,y,size:13,color:'#a9bbce'}))};
-      let states=Object.fromEntries(fixtures.map(([name,x,y,brightness,rgb])=>{
-        const id='light.'+name;
-        return [id,{entity_id:id,state:'on',attributes:{friendly_name:name.replaceAll('_',' '),brightness,color_mode:'rgb',rgb_color:rgb,supported_color_modes:['rgb','color_temp'],min_color_temp_kelvin:2200,max_color_temp_kelvin:6500,supported_features:8}}];
-      }));
-      const presets={};
-      const living=ids.filter(id=>id.startsWith('light.living_'));
-      const snapshot=(targets)=>Object.fromEntries(targets.map(id=>[id,{state:states[id].state,brightness:states[id].attributes.brightness,rgb_color:states[id].attributes.rgb_color,color_mode:'rgb'}]));
-      const addScene=(id,name,entities)=>{presets[id]=entities;states={...states,[id]:{entity_id:id,state:'scening',attributes:{friendly_name:name,entity_id:Object.keys(entities)}}};};
-      addScene('scene.warm_evening','Warm evening',snapshot(living));
-      addScene('scene.cinema','Cinema',Object.fromEntries(living.map((id,i)=>[id,{state:'on',brightness:75+i*12,rgb_color:i%2?[255,120,183]:[108,91,255]}])));
-      const card=document.createElement('spatial-light-color-card');
-      card.setConfig({entities:ids,positions,aspect_ratio:'1000:550',floorplan_geometry:plan,glow_walls:card.constructor.planShadowWalls(card.constructor.normalizeImportedPlan(plan)),theme_mode:'dark',icon_style:'emoji',show_entity_icons:false,label_mode:'none',light_size:28,controls_below:true,always_show_controls:true,show_multi_select:true,relative_brightness:true,show_save_scene:true,show_matching_scenes:true,shuffle_colors:true,undo:true,undo_external:false,selection_shape:'hold_lasso',tap_room_to_select:true,auto_room_detection:true,light_single_tap:false,glow_renderer:'shared',shared_field_resolution:320,glow:{enabled:true,shape:'round',width:'24%',length:'24%',intensity:1.0,scale_with_brightness:true},color_presets:['#ffac6c','#e491ff','#65b8ff']});
-      const apply=(id,data,on=true)=>{
-        if(!states[id]||!id.startsWith('light.'))return;
-        const old=states[id],attrs={...old.attributes};
-        if(data.brightness!=null)attrs.brightness=data.brightness;
-        if(data.rgb_color){attrs.rgb_color=[...data.rgb_color];attrs.color_mode='rgb';}
-        if(data.color_temp_kelvin){attrs.color_mode='color_temp';attrs.color_temp_kelvin=data.color_temp_kelvin;}
-        states={...states,[id]:{...old,state:on?'on':'off',attributes:attrs}};
-      };
-      const calls=[];window.demoCalls=calls;
-      const publish=()=>{card.hass={...hass,states};};
-      const hass={states,user:{is_admin:true},entities:{},devices:{},areas:{},localize:()=>'',callWS:async()=>[],
-        callService:async(domain,service,data={})=>{
-          calls.push([domain,service,data]);
-          const targets=Array.isArray(data.entity_id)?data.entity_id:[data.entity_id];
-          if(domain==='light')for(const id of targets)apply(id,data,service!=='turn_off'&&data.brightness!==0);
-          if(domain==='scene'&&service==='turn_on')for(const id of targets)for(const [light,st] of Object.entries(presets[id]||{}))apply(light,st,st.state==='on');
-          publish();
-        },
-        callApi:async(method,path,data)=>{
-          calls.push([method,path,data]);
-          if(method==='POST'&&path.startsWith('config/scene/config/')){
-            addScene('scene.demo_saved',data.name,data.entities);publish();
-          }
-        }
-      };
-      document.querySelector('main').append(card);card.hass=hass;window.card=card;
-    },fixtures);
-    const canvas=page.locator('#canvas');
-    await canvas.waitFor();
-    mkdirSync('demo-frames',{recursive:true});
-    let frame=0;
-    async function capture(n=1){for(let i=0;i<n;i++){await page.waitForTimeout(45);await page.screenshot({path:'demo-frames/'+String(frame++).padStart(5,'0')+'.png',animations:'allow'});}}
-    async function caption(step,headline,detail){
-      await page.evaluate(([step,headline,detail])=>{for(const [id,v] of [['step',step],['headline',headline],['detail',detail]])document.getElementById(id).textContent=v;},[step,headline,detail]);
-    }
-    async function move(x,y,n=7){
-      const from=await page.evaluate(()=>{const r=document.getElementById('cursor');return [parseFloat(r.style.left)||0,parseFloat(r.style.top)||0]});
-      for(let i=1;i<=n;i++){const t=i/n;await page.mouse.move(from[0]+(x-from[0])*t,from[1]+(y-from[1])*t);await capture();}
-    }
-    async function click(x,y){await move(x,y);await page.mouse.click(x,y);await page.evaluate(()=>document.getElementById('cursor').classList.add('down'));await capture(2);await page.evaluate(()=>document.getElementById('cursor').classList.remove('down'));await capture(5);}
-    async function center(locator){const b=await locator.boundingBox();assert.ok(b,'Control not visible');return [b.x+b.width/2,b.y+b.height/2];}
-    async function clickLoc(locator){await locator.waitFor();await click(...await center(locator));}
-    async function pos(x,y){const b=await canvas.boundingBox();return [b.x+b.width*x/1000,b.y+b.height*y/550];}
-    const selected=()=>page.evaluate(()=>[...window.card._selectedLights].sort());
-    await caption('SPATIAL LIGHTS','See your lighting. Control it where it is.','21 independent lights, one interactive floor plan.');
-    await capture(18);
-    await caption('01 / SELECT','Click anywhere in a room','No scrolling through lists of entity names.');
-    await click(...await pos(300,205));
-    assert.equal((await selected()).length,5);
-    await capture(8);
-    await caption('02 / COLOR','One color wheel, every selected light','See the shared illumination change in real time.');
-    const wheel=page.locator('#colorWheelMini'),wb=await wheel.boundingBox();assert.ok(wb);
-    const wx=wb.x+wb.width/2,wy=wb.y+wb.height/2,r=Math.min(wb.width,wb.height)*.34;
-    await move(wx+r,wy,7);await page.mouse.down();
-    for(let i=1;i<=18;i++){const a=i/18*2.4;await page.mouse.move(wx+Math.cos(a)*r,wy+Math.sin(a)*r);await capture();}
-    await page.mouse.up();await capture(10);
-    assert.ok(await page.evaluate(()=>window.demoCalls.some(c=>c[0]==='light'&&c[2]?.rgb_color)));
-    await caption('03 / BRIGHTNESS','Dim five lights together','Relative brightness preserves the balance between fixtures.');
-    const slider=page.locator('#brightnessSlider'),sb=await slider.boundingBox();assert.ok(sb);
-    const sx=sb.x+sb.width*.9,sy=sb.y+sb.height*.5;await move(sx,sy);await page.mouse.down();
-    for(let i=1;i<=12;i++){await page.mouse.move(sx-sb.width*.48*i/12,sy);await capture();}
-    await page.mouse.up();await capture(12);
-    assert.ok(await page.evaluate(()=>window.demoCalls.some(c=>c[0]==='light'&&c[2]?.brightness!=null)));
-    await caption('04 / MULTI-SELECT','Add or remove individual fixtures','Build exactly the selection you want, across rooms.');
-    await clickLoc(page.locator('#multiSelectToggle'));
-    await clickLoc(page.locator('.light[data-entity="light.dining"]'));
-    assert.equal((await selected()).length,6);
-    await clickLoc(page.locator('.light[data-entity="light.desk"]'));
-    assert.equal((await selected()).length,7);
-    await capture(6);
-    await caption('05 / SCENES','Save this lighting as a scene','Only the seven selected lights are captured.');
-    const save=page.locator('[data-save-light-scene]');await save.waitFor();
-    const [savex,savey]=await center(save);await move(savex,savey);
-    page.once('dialog',d=>d.accept('Late night'));
-    await page.mouse.click(savex,savey);await capture(14);
-    const saved=await page.evaluate(()=>window.demoCalls.find(c=>c[0]==='POST'));assert.ok(saved);assert.equal(Object.keys(saved[2].entities).length,7);
-    await caption('06 / RECALL','Recall a scene in one click','The matching scene list follows your selection.');
-    await clickLoc(page.locator('[data-matching-scene="scene.warm_evening"]'));
-    await capture(9);
-    await clickLoc(page.locator('[data-matching-scene="scene.demo_saved"]'));
-    await capture(14);
-    await caption('07 / LASSO','Draw around any group of lights','Hold empty space to switch from rectangular selection to lasso.');
-    await clickLoc(page.locator('#multiSelectToggle'));
-    const points=[[748,52],[968,52],[968,269],[749,269],[748,52]];
-    let [px,py]=await pos(...points[0]);await move(px,py);await page.mouse.down();await page.waitForTimeout(360);await capture(3);
-    for(let i=1;i<points.length;i++){const [nx,ny]=await pos(...points[i]);for(let j=1;j<=5;j++){await page.mouse.move(px+(nx-px)*j/5,py+(ny-py)*j/5);await capture();}px=nx;py=ny;}
-    await page.mouse.up();await capture(12);
-    assert.equal((await selected()).length,3);
-    await caption('SPATIAL LIGHTS','Control a whole home like a single light.','Actual interface · simulated Home Assistant state and service responses.');
-    await capture(24);
-    assert.deepEqual(errors,[]);
-    console.log('Captured '+frame+' actual Chromium frames.');
-  }finally{await browser.close();}
-})().catch(err=>{console.error(err);process.exitCode=1});
+    if (!DRY) stage.record(path.join(out, name + (RANGE ? '-part-' + String(RANGE[0]).padStart(5, '0') : '-master') + '.mp4'));
+    try { await story.run(stage, home, check); } catch (err) { if (!(err instanceof StopRecording)) throw err; }
+    assert.deepEqual(stage.errors, [], 'page errors');
+    for (const w of new Set(stage.warnings)) console.log('browser warning: ' + w);
+  } finally {
+    await stage.finish();
+  }
+  if (!RANGE) fs.writeFileSync(path.join(out, name + '-marks.json'), JSON.stringify({ fps: FPS, frames: stage.frames, marks }, null, 1));
+  console.log(name + ': ' + stage.frames + ' frames (' + stage.seconds.toFixed(1) + ' s of video) in ' + ((Date.now() - started) / 1000).toFixed(0) + ' s');
+})().catch(err => { console.error(err); process.exitCode = 1; });

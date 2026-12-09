@@ -4,7 +4,9 @@ This card allows arbitrary positioning and instant selection and control of doze
 
 [![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Mihonarium&repository=hass-spatial-lights-card)
 
-<img width="880" alt="Drag to select a group of lights on the floor plan, then recolor, dim, or switch them together" src="docs/demo.gif" />
+<img width="880" alt="An apartment floor plan with 36 lights: a box is dragged around the living room and its lights are recolored and dimmed together, the kitchen is selected with one tap, two pendants are lassoed, and light spills into the bedroom when its door opens" src="docs/demo.gif" />
+
+[Watch in full quality (MP4)](docs/demo.mp4) · [Tour of the selection tools and scenes](#tour-selection-tools-and-scenes-experimental) · [Guided setup](#guided-setup-and-selection-controls) · [On a phone](#mobile-control-layouts)
 
 
 # Spatial Lights Card for Home Assistant
@@ -51,6 +53,16 @@ Very useful when you have a lot of lights, and searching for the one you need by
 - Custom CSS injection for full visual control.
 
 ---
+
+## Tour: selection tools and scenes (experimental)
+
+<img width="720" alt="Ten steps on the same floor plan: drag a box, turn the color wheel, dim with relative brightness, undo and redo, tap a room, hold and lasso, multi-select single lights, save the selection as a scene, recall matching scenes, and a door that opens with its contact sensor" src="docs/demo-tour.gif" />
+
+[Watch in full quality (MP4)](docs/demo-tour.mp4)
+
+Everything in the tour is opt-in and described in the sections below: hold-to-lasso, room taps and multi-select under [Optional selection tools](#optional-selection-tools-experimental) and [Guided setup and selection controls](#guided-setup-and-selection-controls), scenes under [Selection-aware scenes](#selection-aware-scenes-and-lighting-combinations-experimental), the floor plan, doors and lighting under [Floor geometry and shared illumination](#floor-geometry-and-shared-illumination-experimental).
+
+The clips show the card itself, running in Chromium next to simulated Home Assistant entities, scenes and door sensors. One thing in the tour is drawn by the recorder: the card asks for a new scene's name with the browser's own prompt, which a page recording cannot capture, so a look-alike dialog stands in for it. `scripts/record-demo.cjs` records them, and the demo home's complete card configuration (plan, 36 lights, glow settings) is in `scripts/demo/apartment.cjs` if you want to start from it.
 
 ## Selection-aware scenes and lighting combinations (experimental)
 
@@ -199,6 +211,10 @@ Development regression checks: `node --test tests/*.test.cjs`. Chromium interact
 
 ## Guided setup and selection controls
 
+<img width="720" alt="Guided setup: a new card opens a three-step wizard (layout, lights, review); Draw a floor plan leads to the plan editor, where five walls are drawn, a door is added and seven lights are placed with one tap each; Finish setup shows the finished card" src="docs/demo-setup.gif" />
+
+[Watch in full quality (MP4)](docs/demo-setup.mp4)
+
 New cards automatically open a guided setup wizard in the visual editor. Existing cards have a prominent **Layout setup wizard** button and direct Place lights / Edit floor plan shortcuts. Setup has distinct layout, light/source selection and review steps (with an area/linked-plan preview), plus a guided drawing/placement step where needed. You can go back without losing selected lights, search by name, and select entire areas. New cards can also enable glows, undo/redo, multi-select and scenes before finishing. Choose Configure manually instead to skip onboarding. The wizard supports: link an existing Easy Floorplan card, choose a floor-plan image, draw a plan, arrange selected lights automatically by Home Assistant area, or start with a freeform canvas. The wizard can replace an existing layout only after confirmation. New setups enable hold-to-lasso, live colours, scene discovery/saving, auto room detection and optional floating-panel placement. The multi-select button is separately optional.
 
 **Guided light placement:** Image setup opens the geometry editor in Place lights mode. Choose a fixture from the dropdown (unplaced lights are marked with ○), optionally request a short native flash, then tap its physical location. The next unplaced light is selected automatically; Next skips a fixture without marking it placed. Use the same tool later to reposition existing lights. The flash action is offered only for available individual lights advertising Home Assistant's FLASH feature; it requests the current on/off state, but exact behavior depends on the integration. The card does not simulate flashes by changing and later restoring brightness. Undo/redo includes placement progress; applying with unplaced fixtures asks for confirmation and retains their approximate grid positions. Draw setup starts with the Wall tool. Image/drawing setup leaves the old layout unchanged until you Apply in the geometry editor; Cancel or Escape discards the replacement. All placement coordinates are saved as ordinary positions, without editor-only queue metadata.
@@ -333,6 +349,8 @@ The default `mobile_controls_layout: compact` restores the space-efficient mobil
 Set `mobile_controls_layout: centered` (or choose **Centered** in the visual editor's mobile layout selector) to center the wheel, put presets into separate banks below the sliders, and keep undo and redo side by side. On narrower cards the action buttons move beneath the wheel rather than overlap it.
 
 The layout and visibility settings are independent: `undo: true` enables undo/redo (off by default), `undo_external: false` restricts history to changes made by the card, and `show_power_button: false` hides the power button. Desktop and floating controls retain their existing layouts.
+
+<img width="300" alt="The same floor plan on a phone: tap a room, tap a color on the wheel, hold the wheel for the full-screen picker, recall a scene, hold and lasso two lights, and dim with the slider" src="docs/demo-mobile.gif" />
 
 ### Opening Light Details
 
@@ -1058,3 +1076,7 @@ Run `node --test tests/*.test.cjs` for isolated logic tests. For real Chromium i
 The visual editor also exposes advanced Adaptive Lighting fields, global and per-fixture gradient stops, per-fixture glow dimensions in px or %, and explicit inherit/on/off choices for glow and icon-only overrides. Arbitrary script arguments are entered as a validated JSON object.
 
 Use the visual editor’s settings search to find controls by label. The geometry editor includes transactional plan style, rotation, bounds, image controls and text labels. Canvas-element positions, typography and service-call data can also be edited without switching to the full YAML editor.
+
+### Demo recordings (development)
+
+`node scripts/record-demo.cjs hero demo-out` (also `tour`, `mobile`, `setup`) plays a scripted story on the real card in headless Chromium and writes `demo-out/<story>-master.mp4`; `scripts/encode-demo.sh demo-out` turns the masters into the GIF and MP4 files under `docs/` (needs ffmpeg and [gifski](https://gif.ski)). The page runs on a virtual clock and is captured frame by frame, so a slow machine produces the same video as a fast one. Each story checks what it did (which lights ended up selected, that the saved scene is listed) and fails instead of recording a broken take. `DEMO_DRY=1` plays a story without recording and saves a still at each step.

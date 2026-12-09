@@ -81,6 +81,36 @@ group_presets:
 
 Live capture of combinations and full visual editing are future work. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
 
+
+## Import Easy Floorplan (experimental)
+
+If you already have a plan in [Easy Floorplan](https://github.com/nicosandller/easy-floorplan), open the Spatial Lights Card visual editor and expand **Import Easy Floorplan**. Enter its dashboard URL path, click **Find cards**, choose the source card and floor, review the import counts, and click **Import and replace layout**. You can also paste a JSON card configuration. The original dashboard is read-only throughout the import.
+
+Alternatively, use the Home Assistant YAML editor and nest the source card's configuration under `easy_floorplan` (including its original type):
+
+```yaml
+type: custom:spatial-light-color-card
+easy_floorplan_floor: ground
+easy_floorplan:
+  type: custom:easy-floorplan-card
+  width: 1000
+  height: 600
+  skin: pastel
+  floors:
+    - id: ground
+      name: Ground floor
+      walls:
+        - { x1: 50, y1: 100, x2: 950, y2: 100 }
+      items:
+        - { entity: light.ceiling, x: 300, "y": 250 }
+```
+
+The import is a **one-time conversion**, not a live link. The visual editor writes native entities, percentage positions, sensor badges, aspect ratio, glow walls and a declarative `floorplan_geometry` background. Imported geometry is rendered locally with no Easy Floorplan runtime dependency. It preserves basic 2D walls, openings, rectangular room-side walls, areas, approximate furniture outlines, text, skin palettes, background image and fixed 90-degree rotation. Passage gaps and statically open doors are reflected in shadow geometry. Existing selection gestures and light controls remain native; no source actions, custom CSS or templates are imported.
+
+One floor per Spatial Lights Card. Duplicate control entity placements are reduced to the first; unsupported device domains are skipped. The rendering is not pixel-identical: detailed/custom furniture symbols, 3D, dynamic door/window state, room interactions, sensor attributes, illumination animations and orientation-specific rotation are not yet reproduced. Importing replaces this card's layout and geometry-related overrides; other control settings remain. Review before saving. Re-import after changing the source plan.
+
+Credit: [nicosandller/easy-floorplan](https://github.com/nicosandller/easy-floorplan) (MIT), for its configuration model and skin palettes.
+
 ## Installation
 
 ### Via HACS (Recommended)

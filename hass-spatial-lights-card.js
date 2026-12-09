@@ -6368,7 +6368,7 @@ class SpatialLightColorCard extends HTMLElement {
     }
     if(this._floorplanSource&&(this._editPositionsMode||!this._lockPositions))return;
     if(e.target.closest?.('.controls-floating'))return;
-    if(this._els.controlsFloating&&this._config.floating_controls_hide_during_selection&&
+    if((this._config.show_multi_select||this._els.controlsFloating&&this._config.floating_controls_hide_during_selection)&&
       this._floatingSelectionPointer==null&&(e.target.id==='canvas'||e.target.classList.contains('grid')||e.target.closest?.('.light'))){
       this._floatingSelectionPointer=e.pointerId;this._syncFloatingControls();
     }
@@ -7119,7 +7119,7 @@ class SpatialLightColorCard extends HTMLElement {
       }
       const leaves=id.startsWith('light.')?this._expandLightMembers([id]):null;
       const members=this._expandGroupMembers(id);
-      const unsafe=[...members].some(m=>excluded.has(m))||id.startsWith('light.')&&!leaves;
+      const unsafe=[...members].some(m=>excluded.has(m))||id.startsWith('light.')&&(!leaves||[...leaves].some(m=>excluded.has(m)));
       if(!unsafe){out.add(id);return;}
       // Scenes cannot be partially applied.
       if(!id.startsWith('light.'))return;
@@ -8281,7 +8281,7 @@ class SpatialLightColorCard extends HTMLElement {
       return '<button class="group-preset-button" type="button" data-selection-script="'+i+'" '+(targets.length?'':'disabled')+' title="Run script with selected entity IDs">'+label+'</button>';
     }).join('');
     const members=this._selectedSceneLightMembers();
-    const save=this._config.show_save_scene&&members?.size&&[...members].every(id=>this._isEntityAvailable(id))
+    const save=this._config.show_save_scene&&this._hass?.user?.is_admin!==false&&members?.size&&[...members].every(id=>this._isEntityAvailable(id))
       ?'<button type="button" class="group-preset-button" data-save-light-scene title="Save current selected lights as a persistent Home Assistant scene">+ Save scene</button>':'';
     return buttons||save?'<div class="group-preset-list selection-actions">'+buttons+save+'</div>':'';
   }
@@ -8305,7 +8305,18 @@ class SpatialLightColorCard extends HTMLElement {
       const snap=this._snapshotEntityState(id);
       if(!snap||!['on','off'].includes(snap.state))return null;
       const {data}=this._restorePayload(id,snap);
-      entities[id]={state:snap.state,...data};
+      // Scene configuration contains state attributes, not service arguments.
+      // Preserve native colour mode; HA reproduces white from brightness.
+      const state={state:snap.state,...data};
+      if(snap.state==='on'&&snap.color_mode){
+        if(snap.color_mode==='white'){delete state.white;state.brightness=snap.brightness;state.color_mode='white';}
+        else if(['hs','rgb','xy','rgbw','rgbww','color_temp'].includes(snap.color_mode)){
+          const attr={hs:'hs_color',rgb:'rgb_color',xy:'xy_color',rgbw:'rgbw_color',rgbww:'rgbww_color',color_temp:'color_temp_kelvin'}[snap.color_mode];
+          if(state[attr]!=null)state.color_mode=snap.color_mode;
+          else if(state.rgb_color)state.color_mode='rgb';
+        }else if(['brightness','onoff'].includes(snap.color_mode))state.color_mode=snap.color_mode;
+      }
+      entities[id]=state;
     }
     return entities;
   }

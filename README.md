@@ -96,7 +96,9 @@ resources:
 | Select all lights | Ctrl+A / Cmd+A | — |
 | Deselect all | Click/tap empty canvas, or press Escape | Tap empty canvas |
 
-When lights are selected, the color wheel, brightness slider, and temperature slider control all selected lights as a group. If you have a **default entity** configured, the controls affect that entity when nothing is selected.
+When lights are selected, the color wheel, brightness slider, and temperature slider control all selected lights as a group.
+
+**Group entities on the canvas.** Group entities are drawn as a rounded diamond with a group icon by default, so they stand apart from single lights (an icon set on the entity still wins; `group_diamond: false` keeps them round). Selecting a light group (a Home Assistant light group or a Zigbee2MQTT group) selects the group itself, and the card shows the group with a double ring and every member that is on the canvas with a dashed ring, so you can see what the group covers. Controls act on the group, so members that are not on the canvas change too. Shift/Ctrl/Cmd+click a member the group covers to exclude it: the selection becomes the group's on-canvas members minus that one. If a marquee selects a group and some of its members, the members covered by the group are not sent a second command. Set `highlight_group_members: false` to show only the group. If you have a **default entity** configured, the controls affect that entity when nothing is selected.
 
 > **Note:** On touch devices the card shares the canvas with page scrolling: a drag on empty canvas that starts **near-vertically** (within ~22° of straight up/down) scrolls the dashboard, while any other drag draws the selection box — and once the box has started, it can travel in any direction without being interrupted. For a deliberately vertical box, hold your finger still for a moment first (a short vibration confirms it), then drag. Pinch-zoom always works. Set `canvas_touch_scroll: false` to reserve every canvas touch for selection instead.
 
@@ -104,13 +106,32 @@ When lights are selected, the color wheel, brightness slider, and temperature sl
 
 | Action | Desktop | Mobile |
 |--------|---------|--------|
-| Toggle a light | Double-click | Double-tap |
+| Toggle a light | Double-click (or single click if `light_single_tap` is on) | Double-tap (or single tap if `light_single_tap` is on) |
 | Toggle a switch/scene | Double-click (or single click if `switch_single_tap` is on) | Double-tap (or single tap if `switch_single_tap` is on) |
 | Turn the whole selection on/off | Power button under the sliders | Power button beside the color wheel |
 
-> **Note:** If `switch_single_tap` is enabled, switches and scenes activate immediately on a single tap/click instead of being selected.
+> **Note:** If `switch_single_tap` is enabled, switches and scenes activate immediately on a single tap/click instead of being selected. Likewise, `light_single_tap` makes a single tap toggle a light; lights then join the selection only by dragging a box around them (on desktop, Shift/Ctrl/Cmd+click still adds one); from the keyboard, Enter toggles the focused light and Ctrl/Cmd+A selects all.
 
 The **power button** sits at the start of the presets row — under the sliders on desktop, beside the color wheel on mobile — so the sliders keep their full width. It acts on whatever the sliders control: the selected lights, or the default entity when nothing is selected. It is filled when every one of them is on (pressing turns them all off), outlined when only some are on (pressing turns the rest on), and neutral when all are off. Hide it with `show_power_button: false`.
+
+### Undo & Redo
+
+With `undo: true` (or the **Undo & Redo Buttons** switch in the editor), the control strip ends with **↶ Undo** and **↷ Redo** buttons. Every change made from the card (toggle, power button, colour, brightness, temperature, preset, effect) first records the state of every light it can reach, including the members of the default entity, so a stray tap that recoloured the whole room is one tap away from being reverted. **Ctrl+Z / Cmd+Z** and **Ctrl+Y / Cmd+Shift+Z** do the same from the keyboard.
+
+- Undo puts every light the change targeted back to its prior state, whether or not the change has finished propagating, so it is safe to press immediately. Colour is restored in the bulb's own colour mode (hue/saturation, xy, RGBW, colour temperature, white), the way Home Assistant scenes do.
+- Groups are restored light by light, so per-light colours survive.
+- Each action is its own step; only a continuous wheel drag or repeated slider nudges on the same lights form one step. Up to 20 steps are kept; the history clears after 30 minutes of inactivity.
+- Changes made elsewhere (an automation, another dashboard, a wall switch) are recorded as steps too, so they can be undone from here. Gradual drift such as adaptive-lighting ticks is ignored. Set `undo_external: false` to record only the card's own changes.
+- Redo replays the change, so the pair doubles as a before/after comparison.
+- The buttons are greyed out when there is nothing to undo or redo.
+
+### Mobile control layouts
+
+The default `mobile_controls_layout: compact` restores the space-efficient mobile arrangement: the wheel sits next to the power and undo/redo rail, presets flow from the right, and sliders use the full width below.
+
+Set `mobile_controls_layout: centered` (or choose **Centered** in the visual editor's mobile layout selector) to center the wheel, put presets into separate banks below the sliders, and keep undo and redo side by side. On narrower cards the action buttons move beneath the wheel rather than overlap it.
+
+The layout and visibility settings are independent: `undo: true` enables undo/redo (off by default), `undo_external: false` restricts history to changes made by the card, and `show_power_button: false` hides the power button. Desktop and floating controls retain their existing layouts.
 
 ### Opening Light Details
 
@@ -170,8 +191,8 @@ Position history stores up to 50 steps.
 |----------|--------|
 | Ctrl+A / Cmd+A | Select all lights |
 | Escape | Deselect all / close color wheel / close dialogs |
-| Ctrl+Z / Cmd+Z | Undo position change |
-| Ctrl+Y / Cmd+Shift+Z | Redo position change |
+| Ctrl+Z / Cmd+Z | Undo the last light change (or position change while editing positions) |
+| Ctrl+Y / Cmd+Shift+Z | Redo the last undone light change (or position change while editing positions) |
 | Arrow keys | Nudge selected lights (when positions unlocked) |
 | Alt + Arrow keys | Fine-nudge selected lights |
 
@@ -218,8 +239,14 @@ Position history stores up to 50 steps.
 | `show_power_button` | boolean | `true` | Round on/off button at the start of the presets row (under the sliders on desktop, beside the color wheel on mobile) that toggles the selected lights (or the default entity) as a group. Filled = all on (press turns off); outlined = some on (press turns the rest on). |
 | `minimal_ui` | boolean | `false` | Hides light circles; shows only icons. Automatically enables `icon_only_mode`. |
 | `controls_below` | boolean | `true` | Render controls below (`true`) or floating over (`false`). |
+| `mobile_controls_layout` | string | `compact` | Below-plan mobile controls: `compact` (wheel beside presets) or `centered` (wheel centered, separate preset banks). Undo/redo stay horizontal in both. |
 | `default_entity` | string | `null` | Entity to control when nothing is selected. |
 | `switch_single_tap` | boolean | `false` | Toggle switches/scenes with a single tap instead of selecting them. |
+| `undo` | boolean | `false` | Show Undo/Redo buttons in the control strip (see [Undo & Redo](#undo--redo)). |
+| `undo_external` | boolean | `true` | Also record changes made outside the card (automations, other users) as undoable steps. |
+| `highlight_group_members` | boolean | `true` | When a group entity on the canvas is selected, show its on-canvas members as selected (dashed ring) and let a modifier-click exclude one. |
+| `group_diamond` | boolean | `true` | Draw light groups (HA light groups, Zigbee2MQTT groups) as a rounded diamond instead of a circle. |
+| `light_single_tap` | boolean | `false` | Toggle lights with a single tap instead of selecting them; select lights by dragging a box (or modifier-click on desktop). |
 | `show_entity_icons` | boolean | `true` | Show MDI icons inside the light circles. |
 | `icon_style` | string | `"mdi"` | Icon style (`mdi` or `emoji`). |
 | `light_size` | number | `56` | Size of light circles in pixels. On mobile (≤768 px viewport), the rendered size is capped at 50 px regardless of this value. |
@@ -815,7 +842,7 @@ This card made turning dozens of lights to nice colors in arbitrary ways much ea
 ## ToDo
 - [ ] Think about adding arbitrary templates/HTML
 - [x] Color effects (not just colors) among presets (with icons?)
-- [ ] Add a setting for toggling lights with a single tap
+- [x] Add a setting for toggling lights with a single tap
 - [x] Toggling selected lights in a (double-?) tap (somewhere? on a button?)
 - [x] Think about a way to toggle groups of lights?
 - [ ] Possibly remove the global wall occlusion and do local walls for specific lights instead

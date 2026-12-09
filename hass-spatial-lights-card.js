@@ -1053,6 +1053,8 @@ class SpatialLightColorCard extends HTMLElement {
       dynamic_doors: config.dynamic_doors === true,
       glow_renderer: config.glow_renderer === 'shared' ? 'shared' : 'individual',
       shared_field_resolution: Number.isFinite(Number(config.shared_field_resolution))?Math.max(96,Math.min(640,Math.round(Number(config.shared_field_resolution)))):192,
+      shared_field_adaptive: config.shared_field_adaptive !== false,
+      shared_field_backend: ['auto','cpu','worker','webgl'].includes(config.shared_field_backend)?config.shared_field_backend:'cpu',
 
       // Light size customization
       light_size: normalizedLightSize,
@@ -1129,6 +1131,7 @@ class SpatialLightColorCard extends HTMLElement {
     };
 
     // Bump wall config version to invalidate per-entity wall mask caches
+    this._disposeSharedBackend();this._sharedWorkerFailed=false;
     this._dynamicDoorKey=null;this._dynamicPlan=null;this._dynamicGlowWalls=null;
     this._sharedFieldMasks?.clear();this._sharedFieldBuffers=null;this._sharedFieldLastKey=null;
     this._wallConfigVersion = (this._wallConfigVersion || 0) + 1;
@@ -3862,6 +3865,7 @@ class SpatialLightColorCard extends HTMLElement {
     this._colorWheelLastSize = null;
     this._colorWheelZeroRetries = 0;
     this._labelLayoutKey=null;
+    this._disposeSharedBackend();
     this._syncDynamicDoors(false);
     this._sharedFieldLastKey=null;
 
@@ -5985,6 +5989,7 @@ class SpatialLightColorCard extends HTMLElement {
   }
   disconnectedCallback() {
     this._cancelHassVisualUpdate();
+    this._disposeSharedBackend();
     this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
     this._floatingSelectionPointer=null;this._floatingControlDrag=null;
     if(this._sharedFieldRaf!=null){cancelAnimationFrame(this._sharedFieldRaf);this._sharedFieldRaf=null;}
@@ -9991,10 +9996,11 @@ class SpatialLightColorCard extends HTMLElement {
   _sharedMask(id,px,py,gc,length,cols,rows,cw,ch,walls) {
     this._sharedFieldMasks ||= new Map();
     const key=JSON.stringify([id,px,py,gc.shape,gc.width,length,gc.direction,gc.spread,gc.start_width,gc.edge_softness,gc.falloff,gc.gradient_stops,gc.custom_shape,cols,rows,cw,ch,this._wallConfigVersion]);
-    const prior=this._sharedFieldMasks.get(id);
+    const slot=JSON.stringify([id,cols,rows]);
+    const prior=this._sharedFieldMasks.get(slot);
     if(prior?.key===key){
       // Refresh recency so a seldom-used mask cannot evict active fixtures.
-      this._sharedFieldMasks.delete(id);this._sharedFieldMasks.set(id,prior);
+      this._sharedFieldMasks.delete(slot);this._sharedFieldMasks.set(slot,prior);
       return prior.mask;
     }
     const reach=Math.max(gc.width*1.5,length*1.5,1),sx=cw/cols,sy=ch/rows;
@@ -10023,14 +10029,14 @@ class SpatialLightColorCard extends HTMLElement {
     const mask={x:x0,y:y0,width,height,data,key};
     // Byte-bounded cache, rather than 128 full-screen rasters (which
     // could reach 200 MiB at 640px square). Keep more small masks.
-    this._sharedFieldMasks.delete(id);
+    this._sharedFieldMasks.delete(slot);
     let bytes=0;for(const v of this._sharedFieldMasks.values())bytes+=v.mask.data.byteLength;
     const limit=32*1024*1024;
     while(this._sharedFieldMasks.size&&(this._sharedFieldMasks.size>=512||bytes+data.byteLength>limit)){
       const first=this._sharedFieldMasks.keys().next().value;
       bytes-=this._sharedFieldMasks.get(first).mask.data.byteLength;this._sharedFieldMasks.delete(first);
     }
-    this._sharedFieldMasks.set(id,{key,mask});
+    this._sharedFieldMasks.set(slot,{key,mask});
     return mask;
   }
 
@@ -10130,6 +10136,113 @@ class SpatialLightColorCard extends HTMLElement {
     });
   }
 
+  static sharedRasterResolution(configured,adaptive,active) {
+    return adaptive&&active&&configured>=192?Math.max(96,Math.min(256,Math.round(configured*.65))):configured;
+  }
+
+  _sharedGestureActive() {
+    return !!(this._colorWheelActive||this._largeWheelGesture||this._activeSliderGesture);
+  }
+
+  _sharedQualityResolution() {
+    const target=this._config.shared_field_resolution||192,active=this._sharedGestureActive();
+    const result=SpatialLightColorCard.sharedRasterResolution(target,this._config.shared_field_adaptive!==false,active);
+    if(result!==target&&this._sharedQualityTimer==null){
+      // A final full-resolution draw is guaranteed even if HA sends no
+      // further state events after the pointer is released or cancelled.
+      this._sharedQualityTimer=setTimeout(()=>{
+        this._sharedQualityTimer=null;
+        if(this.isConnected)this._scheduleSharedLightField();
+      },180);
+    }
+    return result;
+  }
+
+  static sharedWorkerSource() {
+    // Single source of truth: the worker runs the same tested mask solver
+    // and compositor, without importing the HA custom element or DOM.
+    const statics=['sharedFalloff','sharedWallOcclusion','linearLightChannel','encodeSharedChannel','writeSharedFieldPixel'];
+    const methods=['_isRayBlockedBySegment','_interpolateCustomRadius','_sharedGlowWeight','_sharedMask','_composeSharedFrame'];
+    return 'class SpatialLightColorCard {\n'+statics.map(name=>'static '+this[name].toString()).concat(methods.map(name=>this.prototype[name].toString())).join('\n')+'\n}\n'+
+      'const core=new SpatialLightColorCard();let buffers=null;self.onmessage=e=>{const {seq,frame}=e.data;try{if(core._wallConfigVersion!==frame.version){core._sharedFieldMasks?.clear();core._wallConfigVersion=frame.version;}const result=core._composeSharedFrame(frame,buffers);buffers=result.buffers;const pixels=buffers.pixels.slice();self.postMessage({seq,pixels,cols:frame.cols,rows:frame.rows},[pixels.buffer]);}catch(err){self.postMessage({seq,error:String(err?.message||err)});}};';
+  }
+
+  _stopSharedWorker() {
+    if(this._sharedWorkerTimeout!=null)clearTimeout(this._sharedWorkerTimeout);
+    this._sharedWorkerTimeout=null;
+    this._sharedWorker?.terminate();this._sharedWorker=null;
+    this._sharedWorkerFlight=null;this._sharedWorkerPending=null;this._sharedWorkerRequestKey=null;
+  }
+
+  _failSharedWorker(error) {
+    this._stopSharedWorker();this._sharedWorkerFailed=true;
+    this._sharedFieldLastKey=null;
+    console.warn('[spatial-light-card] Shared worker unavailable; using CPU:',error);
+    if(this.isConnected)this._scheduleSharedLightField();
+  }
+
+  _startSharedWorker() {
+    if(this._sharedWorker)return true;
+    if(this._sharedWorkerFailed)return false;
+    let url;
+    try{
+      url=URL.createObjectURL(new Blob([SpatialLightColorCard.sharedWorkerSource()],{type:'application/javascript'}));
+      const worker=new Worker(url);this._sharedWorker=worker;
+      worker.onerror=e=>{if(this._sharedWorker!==worker)return;e.preventDefault();this._failSharedWorker(e.message||'worker error');};
+      worker.onmessageerror=()=>{if(this._sharedWorker===worker)this._failSharedWorker('worker message error');};
+      worker.onmessage=e=>{
+        if(this._sharedWorker!==worker)return;
+        const result=e.data,job=this._sharedWorkerFlight;
+        if(!job||result.seq!==job.seq)return;
+        clearTimeout(this._sharedWorkerTimeout);this._sharedWorkerTimeout=null;this._sharedWorkerFlight=null;
+        if(result.error){this._failSharedWorker(result.error);return;}
+        if(job.surface.isConnected&&this.isConnected){
+          try{
+            const {surface}=job,{cols,rows,pixels}=result;
+            if(surface.width!==cols)surface.width=cols;
+            if(surface.height!==rows)surface.height=rows;
+            surface.getContext('2d').putImageData(new ImageData(pixels,cols,rows),0,0);
+            this._sharedFieldSurface=surface;this._sharedFieldLastKey=job.key;
+            this._sharedFieldActiveBackend='worker';
+          }catch(err){this._failSharedWorker(err);return;}
+        }
+        const pending=this._sharedWorkerPending;this._sharedWorkerPending=null;
+        if(pending)this._sendSharedWorker(pending);
+      };
+      return true;
+    }catch(err){this._failSharedWorker(err);return false;}
+    finally{if(url)URL.revokeObjectURL(url);}
+  }
+
+  _sendSharedWorker(job) {
+    const worker=this._sharedWorker;if(!worker)return;
+    job.seq=(this._sharedWorkerSeq||0)+1;this._sharedWorkerSeq=job.seq;
+    this._sharedWorkerFlight=job;
+    try{
+      worker.postMessage({seq:job.seq,frame:job.frame});
+      this._sharedWorkerTimeout=setTimeout(()=>{if(this._sharedWorkerFlight===job)this._failSharedWorker('render timed out');},10000);
+    }catch(err){this._failSharedWorker(err);}
+  }
+
+  _queueSharedWorker(frame,surface,key) {
+    if(!this._startSharedWorker())return false;
+    if(this._sharedWorkerRequestKey===key&&this._sharedWorkerRequestSurface===surface)return true;
+    this._sharedWorkerRequestKey=key;this._sharedWorkerRequestSurface=surface;
+    const job={frame,surface,key};
+    // At most one in-flight and one latest pending frame. Never build an
+    // unbounded queue while dragging on a slower phone.
+    if(this._sharedWorkerFlight)this._sharedWorkerPending=job;
+    else this._sendSharedWorker(job);
+    return true;
+  }
+
+  _disposeSharedBackend() {
+    this._stopSharedWorker();
+    if(this._sharedQualityTimer!=null)clearTimeout(this._sharedQualityTimer);
+    this._sharedQualityTimer=null;
+    this._sharedFieldLastKey=null;this._sharedFieldSurface=null;this._sharedFieldActiveBackend=null;
+  }
+
   _drawSharedLightField() {
     if(this._config.glow_renderer!=='shared')return;
     const surface=this.shadowRoot?.querySelector('.shared-light-field'),canvas=this._els.canvas;
@@ -10137,7 +10250,7 @@ class SpatialLightColorCard extends HTMLElement {
     const cw=canvas.clientWidth,ch=canvas.clientHeight;
     if(!cw||!ch)return;
     // Bound raster work independently of the device's pixel ratio.
-    const scale=Math.min(1,(this._config.shared_field_resolution||192)/Math.max(cw,ch)),cols=Math.max(1,Math.round(cw*scale)),rows=Math.max(1,Math.round(ch*scale));
+    const scale=Math.min(1,this._sharedQualityResolution()/Math.max(cw,ch)),cols=Math.max(1,Math.round(cw*scale)),rows=Math.max(1,Math.round(ch*scale));
     const sources=[];
     for(const id of this._config.entities){
       if(!id.startsWith('light.'))continue;
@@ -10153,10 +10266,14 @@ class SpatialLightColorCard extends HTMLElement {
     }
     const frame={cols,rows,cw,ch,version:this._wallConfigVersion,walls:this._getEffectiveGlowWalls(),sources};
     const key=JSON.stringify([cols,rows,cw,ch,frame.version,sources]);
-    if(key===this._sharedFieldLastKey&&this._sharedFieldSurface===surface)return;
+    const mode=this._config.shared_field_backend||'cpu';
+    const workerWanted=mode==='worker'||(mode==='auto'&&(sources.length>=40||(this._config.shared_field_resolution||192)>=256));
+    if(workerWanted&&!this._sharedWorkerFailed&&this._queueSharedWorker(frame,surface,key))return;
+    if(this._sharedWorker)this._stopSharedWorker();
+    if(key===this._sharedFieldLastKey&&this._sharedFieldSurface===surface&&this._sharedFieldActiveBackend==='cpu')return;
     const ctx=surface.getContext('2d');
     if(!ctx)return;
-    const fresh=this._sharedFieldSurface!==surface||surface.width!==cols||surface.height!==rows;
+    const fresh=this._sharedFieldActiveBackend!=='cpu'||this._sharedFieldSurface!==surface||surface.width!==cols||surface.height!==rows;
     if(surface.width!==cols)surface.width=cols;
     if(surface.height!==rows)surface.height=rows;
     const result=this._composeSharedFrame(frame,this._sharedFieldBuffers);
@@ -10164,7 +10281,7 @@ class SpatialLightColorCard extends HTMLElement {
     const image=new ImageData(result.buffers.pixels,cols,rows);
     if(fresh)ctx.putImageData(image,0,0);
     else if(result.dirty){const d=result.dirty;ctx.putImageData(image,0,0,d.x,d.y,d.width,d.height);}
-    this._sharedFieldSurface=surface;this._sharedFieldLastKey=key;
+    this._sharedFieldSurface=surface;this._sharedFieldLastKey=key;this._sharedFieldActiveBackend='cpu';
   }
 
   _updateAllGlows() {
@@ -10471,6 +10588,8 @@ class SpatialLightColorCard extends HTMLElement {
     if(this._config.dynamic_doors)yamlLines.push('dynamic_doors: true');
     if(this._config.glow_renderer==='shared')yamlLines.push('glow_renderer: shared');
     if(this._config.shared_field_resolution!==192)yamlLines.push('shared_field_resolution: '+this._config.shared_field_resolution);
+    if(this._config.shared_field_backend!=='cpu')yamlLines.push('shared_field_backend: '+this._config.shared_field_backend);
+    if(!this._config.shared_field_adaptive)yamlLines.push('shared_field_adaptive: false');
     if (this._config.glow_walls?.length) yamlLines.push('glow_walls: '+JSON.stringify(this._config.glow_walls));
     if (Object.keys(this._config.glow_overrides||{}).length) yamlLines.push('glow_overrides: '+JSON.stringify(this._config.glow_overrides));
     if (this._config.glow?.enabled) yamlLines.push('glow: '+JSON.stringify(this._config.glow));
@@ -12557,6 +12676,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <ha-switch id="cfgGlowEnabled"></ha-switch>
             </div>
             <div class="input-row"><label for="cfgGlowRenderer">Glow renderer</label><select id="cfgGlowRenderer"><option value="individual">Individual (default)</option><option value="shared">Shared light diffusion</option></select></div>
+            <div class="input-row"><label for="cfgSharedBackend">Shared illumination backend</label><select id="cfgSharedBackend"><option value="cpu">CPU (default)</option><option value="auto">Automatic (worker for larger plans)</option><option value="worker">Web Worker (experimental)</option><option value="webgl">WebGL (experimental)</option></select></div>
+            <div class="input-row"><label for="cfgSharedResolution">Shared raster resolution</label><input id="cfgSharedResolution" type="number" min="96" max="640" step="16"></div>
+            <div class="option-row"><div><div class="label">Adaptive shared resolution</div><div class="sublabel">Reduce raster resolution while adjusting lights, restore full detail afterwards.</div></div><ha-switch id="cfgSharedAdaptive"></ha-switch></div>
             <div class="option-row"><div><div class="label">Dynamic doors</div><div class="sublabel">Update door drawing and light shadows from bound contacts or covers</div></div><ha-switch id="cfgDynamicDoors"></ha-switch></div>
             <div id="glowSettingsGroup" style="display:flex;flex-direction:column;gap:12px;">
               <div class="two-col">
@@ -12723,6 +12845,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
     setVal('cfgCanvasHeight', c.canvas_height || 450);
     setVal('cfgAspectRatio', c.aspect_ratio || '');
     setVal('cfgGlowRenderer',c.glow_renderer==='shared'?'shared':'individual');
+    setVal('cfgSharedBackend',c.shared_field_backend||'cpu');
+    setVal('cfgSharedResolution',c.shared_field_resolution||192);
     setVal('cfgMobileControlsLayout', c.mobile_controls_layout === 'centered' ? 'centered' : 'compact');
     setVal('cfgSelectionShape', ['lasso','hold_lasso'].includes(c.selection_shape) ? c.selection_shape : 'rectangle');
     setVal('cfgGridSize', c.grid_size || 25);
@@ -12883,6 +13007,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgThemeGlass: !!(c.theme && c.theme.glass),
       cfgGlowEnabled: !!(g.enabled),
       cfgDynamicDoors: c.dynamic_doors===true,
+      cfgSharedAdaptive: c.shared_field_adaptive!==false,
       cfgGlowScaleBrightness: g.scale_with_brightness !== false,
     };
     const setChecked = () => {
@@ -13744,6 +13869,15 @@ class SpatialLightColorCardEditor extends HTMLElement {
       this._config.script_buttons[i]={...(typeof p==='string'?{script:p}:p),name:el.value.trim()};this._fireConfigChanged();
     });
     this._bindSwitch('cfgDynamicDoors','dynamic_doors');
+    this._bindSwitch('cfgSharedAdaptive','shared_field_adaptive');
+    root.getElementById('cfgSharedBackend')?.addEventListener('change',e=>{
+      if(e.target.value==='cpu')delete this._config.shared_field_backend;else this._config.shared_field_backend=e.target.value;
+      this._fireConfigChanged();
+    });
+    root.getElementById('cfgSharedResolution')?.addEventListener('change',e=>{
+      const n=Number(e.target.value);if(!Number.isFinite(n))return;
+      this._config.shared_field_resolution=Math.max(96,Math.min(640,Math.round(n)));this._fireConfigChanged();
+    });
     root.getElementById('cfgGlowRenderer')?.addEventListener('change',e=>{
       if(e.target.value==='shared')this._config.glow_renderer='shared';else delete this._config.glow_renderer;
       this._fireConfigChanged();

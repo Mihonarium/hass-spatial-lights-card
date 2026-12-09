@@ -188,3 +188,24 @@ test('scene membership cache skips recursive resolution on color-only changes bu
   assert.equal(c._getMatchingScenes().length,0);assert.equal(calls,3);
   assert.equal(c._getMatchingScenes(true).length,0);assert.equal(calls,4);
 });
+
+test('adaptive resolution reduces only expensive active frames and restores the configured target',()=>{
+  assert.equal(Card.sharedRasterResolution(384,true,true),250);
+  assert.equal(Card.sharedRasterResolution(384,true,false),384);
+  assert.equal(Card.sharedRasterResolution(384,false,true),384);
+  assert.equal(Card.sharedRasterResolution(128,true,true),128);
+  assert.equal(Card.sharedRasterResolution(640,true,true),256);
+});
+test('worker source executes the same incremental renderer with no DOM and preserves pixels',()=>{
+  const c=Object.create(Card.prototype);c._wallConfigVersion=1;
+  const gc=c._normalizeGlowConfig({enabled:true,shape:'custom',width:70,length:70,custom_shape:[[0,1],[90,.7],[180,.8],[270,.5]]});
+  const frame={cols:100,rows:60,cw:500,ch:300,version:1,walls:[{x1:50,y1:10,x2:50,y2:90}],sources:[{id:'a',px:200,py:120,gc,length:70,rgb:{r:100,g:150,b:250},strength:.8}]};
+  const messages=[],self={postMessage:m=>messages.push(m)};
+  new Function('self',Card.sharedWorkerSource())(self);
+  self.onmessage({data:{seq:1,frame}});
+  assert.equal(messages[0].seq,1);assert.equal(messages[0].error,undefined);
+  assert.deepEqual(messages[0].pixels,c._composeSharedFrame(frame,null).buffers.pixels);
+  frame.sources[0]={...frame.sources[0],rgb:{r:200,g:50,b:10}};
+  self.onmessage({data:{seq:2,frame}});
+  assert.deepEqual(messages[1].pixels,c._composeSharedFrame(frame,null).buffers.pixels);
+});

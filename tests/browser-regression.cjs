@@ -194,3 +194,27 @@ test('replacing an existing plan through the setup wizard is transactional until
   assert.equal(await page.evaluate(()=>window.configEvents.length),1);
   assert.deepEqual(errors,[]);
 });
+
+test('shared worker renders actual pixels, coalesces updates and falls back to CPU if unavailable',async t=>{
+  const {page,errors}=await fixture(t);
+  await mountCard(page,{glow_renderer:'shared',shared_field_backend:'worker',shared_field_resolution:256,glow:{enabled:true,shape:'round',width:'22%',length:'22%'},shared_field_adaptive:false});
+  await page.waitForFunction(()=>window.card._sharedFieldActiveBackend==='worker');
+  await page.evaluate(()=>{
+    const c=window.card;
+    for(let i=0;i<15;i++){
+      const h=c.hass,st=h.states['light.a'];
+      c.hass={...h,states:{...h.states,'light.a':{...st,attributes:{...st.attributes,rgb_color:[i*17,90,230]}}}};
+    }
+  });
+  await page.waitForFunction(()=>{const c=window.card;return !c._sharedWorkerFlight&&!c._sharedWorkerPending&&c._hassVisualRaf==null&&c._sharedFieldRaf==null&&c._sharedFieldLastKey===c._sharedWorkerRequestKey;});
+  const result=await page.evaluate(()=>{
+    const c=window.card,canvas=c.shadowRoot.querySelector('.shared-light-field'),ctx=canvas.getContext('2d'),a=Array.from(ctx.getImageData(0,0,canvas.width,canvas.height).data);
+    c._failSharedWorker('simulated CSP restriction');
+    return a;
+  });
+  assert.ok(result.some(v=>v>0));
+  await page.waitForFunction(()=>window.card._sharedFieldActiveBackend==='cpu');
+  const cpu=await page.evaluate(()=>{const canvas=window.card.shadowRoot.querySelector('.shared-light-field');return Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data);});
+  assert.deepEqual(cpu,result);
+  assert.deepEqual(errors,[]);
+});

@@ -25,6 +25,7 @@ class SpatialLightColorCard extends HTMLElement {
     this._dragState = null;             // { entity, startX, startY, initialLeft, initialTop, rect, moved }
     this._selectionBox = null;          // HTMLElement for rubberband selection (created lazily on drag)
     this._selectionStart = null;        // { x, y, clientX, clientY } — armed on empty-canvas pointerdown
+    this._holdLassoArmed = false;        // one-gesture override of rectangle selection
     this._selectionPointerId = null;    // pointer that armed the rubber-band
     this._selectionModeAdditive = false;
     this._selectionBase = null;
@@ -186,8 +187,749 @@ class SpatialLightColorCard extends HTMLElement {
     this._zigbeeGroupsRefreshTimer = null;
   }
 
+
+  /** Easy Floorplan interoperability. Only declarative, validated geometry
+   * is imported: no source card HTML, actions, templates or custom CSS. */
+  static easyFloorplanFloors(source) {
+    if (!source || typeof source !== 'object' ||
+        source.type !== 'custom:easy-floorplan-card') throw Error('Choose an Easy Floorplan card configuration.');
+    return Array.isArray(source.floors) && source.floors.length
+      ? source.floors.filter(f => f && typeof f === 'object')
+      : [{...source, id:'default', name:source.title || 'Floor plan'}];
+  }
+
+  // 2D furniture geometry from Easy Floorplan, pinned at c57123fddb01369bc8eed4f50bfbf8a4f788fe28.
+  // https://github.com/nicosandller/easy-floorplan/tree/c57123fddb01369bc8eed4f50bfbf8a4f788fe28/furniture
+  /*
+   * MIT License
+   *
+   * Copyright (c) 2026 Nicolas Sandller
+   *
+   * Permission is hereby granted, free of charge, to any person obtaining a copy
+   * of this software and associated documentation files (the "Software"), to deal
+   * in the Software without restriction, including without limitation the rights
+   * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   * copies of the Software, and to permit persons to whom the Software is
+   * furnished to do so, subject to the following conditions:
+   *
+   * The above copyright notice and this permission notice shall be included in all
+   * copies or substantial portions of the Software.
+   *
+   * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   * SOFTWARE.
+   */
+  static EASY_FLOORPLAN_SYMBOLS = Object.fromEntries([
+    {"id":"airHandler","parts":[{"rect":[0,0,100,100],"rx":7.142857},{"line":[8,8,92,92],"role":"detail","opacity":0.8},{"line":[8,92,92,8],"role":"detail","opacity":0.8}]},
+    {"id":"awning","parts":[{"rect":[0,0,100,100],"role":"body","fillOpacity":0.18},{"repeat":5,"step":[20,0],"part":{"rect":[0,0,10,100],"role":"solid","opacity":0.18}},{"rect":[0,0,100,6],"role":"solid","opacity":0.55},{"line":[0,94,100,94],"role":"thin"}],"extend":{"axis":"h","min":0.06,"open":"extended"}},
+    {"id":"bathtub","parts":[{"rect":[0,0,100,100],"rx":5.263158},{"rect":[6,12,88,76],"rx":12,"role":"line"},{"circle":[14,50,5.5],"role":"thin"}]},
+    {"id":"bed","parts":[{"rect":[0,0,100,100],"rx":2.666667},{"line":[0,26,100,26],"role":"line"},{"rect":[10,6,34,14],"rx":2,"role":"thin"},{"rect":[56,6,34,14],"rx":2,"role":"thin"}]},
+    {"id":"bookcase","parts":[{"rect":[0,0,100,100],"role":"body"},{"rect":[7,6,86,88],"role":"line"},{"repeat":2,"step":[0,30],"part":{"line":[7,34,93,34]}},{"repeat":3,"step":[13,0],"part":{"rect":[13,12,10,22],"role":"thin"}},{"polygon":[[61,15],[70,12],[82,31],[73,34]],"role":"thin"},{"repeat":3,"step":[13,0],"part":{"rect":[48,41,10,23],"role":"thin"}},{"rect":[14,83,34,11],"role":"thin"},{"line":[14,88,48,88],"role":"detail"},{"rect":[66,72,13,22],"role":"thin"}]},
+    {"id":"bunkBed","parts":[{"rect":[2,0,3,100],"role":"body"},{"rect":[95,0,3,100],"role":"body"},{"rect":[5,14,90,7],"role":"body"},{"rect":[5,21,90,3],"role":"thin"},{"rect":[5,77,90,7],"role":"body"},{"rect":[5,84,90,3],"role":"thin"},{"rect":[5,3,74,3],"role":"thin"},{"line":[5,10,79,10],"role":"thin"},{"rect":[9,11,17,3],"role":"detail"},{"rect":[9,74,17,3],"role":"detail"},{"rect":[79,3,2,97],"role":"body"},{"rect":[91,14,2,86],"role":"body"},{"repeat":6,"step":[0,13],"part":{"line":[81,25,91,25],"role":"thin"}}]},
+    {"id":"chair","parts":[{"rect":[0,0,100,100],"rx":9.090909},{"line":[0,22,100,22],"role":"line"}]},
+    {"id":"cornerShelf","parts":[{"polygon":[[0,0],[100,0],[100,50],[50,100],[0,100]],"role":"body"},{"polygon":[[0,0],[6,0],[6,6],[0,6]],"role":"thin"},{"rect":[94,0,6,50],"role":"body"},{"rect":[0,94,50,6],"role":"body"},{"polygon":[[6,29],[29,6],[33,6],[6,33]],"role":"thin"},{"polygon":[[6,55],[55,6],[59,6],[6,59]],"role":"thin"},{"polygon":[[6,81],[81,6],[85,6],[6,85]],"role":"thin"},{"polygon":[[19,94],[94,19],[94,23],[23,94]],"role":"thin"},{"polygon":[[45,94],[94,45],[94,49],[49,94]],"role":"thin"}]},
+    {"id":"cornerShowerCurved","parts":[{"path":[["M",100,0],["L",100,100],["L",94,100],["C",47,105,-5,53,0,6],["L",0,0],["Z"]],"role":"body"},{"path":[["M",6,8],["C",6,30,15,51,30,66]],"role":"thin"},{"path":[["M",34,70],["C",50,85,71,94,92,94]],"role":"thin"},{"rect":[2,2,8,7],"role":"body"},{"rect":[91,90,7,8],"role":"body"},{"path":[["M",26.301,61.587],["Q",27.29,60.743,28.939,60.52],["Q",28.27,59.119,26.993,58.237],["Q",26.511,59.83,25.522,60.674],["Z"]],"role":"solid"},{"path":[["M",25.844,61.976],["Q",24.855,62.82,24.373,64.413],["Q",23.096,63.531,22.427,62.13],["Q",24.076,61.907,25.065,61.063],["Z"]],"role":"solid"},{"path":[["M",39.6,74.462],["Q",40.42,73.453,42.001,72.934],["Q",41.089,71.678,39.672,71.043],["Q",39.488,72.697,38.668,73.706],["Z"]],"role":"solid"},{"path":[["M",39.222,74.928],["Q",38.402,75.937,38.218,77.591],["Q",36.801,76.956,35.889,75.7],["Q",37.47,75.181,38.29,74.172],["Z"]],"role":"solid"},{"rect":[69,20,12,12],"rx":1,"role":"detail"},{"repeat":3,"step":[3,0],"part":{"line":[72,23,72,29],"role":"hint"}}]},
+    {"id":"curtain","parts":[{"rect":[0,0,100,100],"role":"body","fillOpacity":0.1,"opacity":0.5},{"path":[["M",0,50],["Q",6.25,0,12.5,50],["Q",18.75,100,25,50],["Q",31.25,0,37.5,50],["Q",43.75,100,50,50],["Q",56.25,0,62.5,50],["Q",68.75,100,75,50],["Q",81.25,0,87.5,50],["Q",93.75,100,100,50]],"role":"line"},{"line":[0,0,0,100],"role":"line","width":3}],"extend":{"axis":"w","min":0.14,"open":"retracted"}},
+    {"id":"desk","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[0,55,100,55],"role":"detail"}]},
+    {"id":"dishwasher","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"rect":[10,24,80,62],"rx":5,"role":"detail","opacity":0.8},{"line":[6,88,94,88],"role":"line"}]},
+    {"id":"dresser","parts":[{"rect":[0,0,100,100],"role":"body"},{"line":[0,8,100,8],"role":"thin"},{"line":[50,8,50,93],"role":"thin"},{"repeat":3,"step":[0,28],"part":{"rect":[2,11,46,24],"role":"thin"}},{"repeat":3,"step":[0,28],"part":{"rect":[52,11,46,24],"role":"thin"}},{"line":[2,94,98,94],"role":"detail"}]},
+    {"id":"dryer","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[6,18,94,18],"role":"detail"},{"circle":[50,56,30],"role":"line"},{"circle":[50,56,13.5],"role":"detail"}]},
+    {"id":"fishTank","parts":[{"rect":[0,0,100,100],"rx":10},{"rect":[5,12,90,76],"role":"hint"},{"ellipse":[32,40,7,9],"role":"thin"},{"path":[["M",39,40],["L",44,32],["L",44,48],["Z"]],"role":"solid"},{"ellipse":[68,60,7,9],"role":"thin"},{"path":[["M",61,60],["L",56,52],["L",56,68],["Z"]],"role":"solid"},{"circle":[82,32,4],"role":"hint"}]},
+    {"id":"fridge","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[0,40,100,40],"role":"line"},{"line":[84,12,84,30],"role":"line"},{"line":[84,50,84,84],"role":"line"}]},
+    {"id":"hotTub","parts":[{"rect":[0,0,100,100],"rx":3.333333},{"circle":[50,50,36],"role":"line"},{"circle":[27.68,27.68,5],"role":"hint","space":"square"},{"circle":[72.32,27.68,5],"role":"hint","space":"square"},{"circle":[27.68,72.32,5],"role":"hint","space":"square"},{"circle":[72.32,72.32,5],"role":"hint","space":"square"}]},
+    {"id":"indoorPalm","parts":[{"circle":[50,57,21],"role":"body"},{"circle":[50,57,17],"role":"detail"},{"path":[["M",50,57],["Q",32,62,24,43]],"role":"detail"},{"path":[["M",50,57],["Q",47,34,65,27]],"role":"detail"},{"path":[["M",50,57],["Q",56,60,62,70]],"role":"detail"},{"path":[["M",24,43],["Q",33.75,48.02,43.97,44.05],["Q",33.88,45.52,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",29.74,49.29,34.7,56.21],["Q",31.68,47.72,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",13.37,50.83,12.36,63.99],["Q",15.56,52.04,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",13.79,41.56,4.11,45.09],["Q",14.05,44.05,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",16.96,37.19,12.19,29.42],["Q",15.08,38.83,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",31.05,33.27,31.49,21.25],["Q",28.69,32.45,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",77.76,34.31,92.39,32.82],["Q",78.28,31.87,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",71.35,36.6,76.85,46.71],["Q",73.49,35.31,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",56.46,33.9,58.19,44.74],["Q",58.79,34.79,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",52.27,27.6,40.74,33.05],["Q",52.87,30.02,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",56.59,22.33,50.03,15.3],["Q",55.05,24.3,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",67.07,15.16,62.2,4.17],["Q",64.59,15.46,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",76.92,21.13,82.37,9.02],["Q",75.12,19.4,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",72.65,76.24,84.72,73.6],["Q",73.05,73.77,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",66.58,80.01,70.24,90.4],["Q",68.9,79.08,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",51.6,71.75,48.42,81.81],["Q",53.24,73.64,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",56.01,64.14,47.74,62.74],["Q",54.87,66.37,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",62.61,59.91,66.16,50.44],["Q",60.17,59.39,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18}]},
+    {"id":"ladderShelf","parts":[{"line":[10,8,90,92],"role":"detail"},{"line":[90,8,10,92],"role":"detail"},{"rect":[3,0,7,100],"role":"body"},{"rect":[90,0,7,100],"role":"body"},{"repeat":3,"step":[0,36],"part":{"rect":[10,16,80,5],"role":"body"}}]},
+    {"id":"piano","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[4,70,96,70],"role":"thin"},{"repeat":7,"step":[12.5,0],"part":{"line":[12.5,70,12.5,94],"role":"hint"}},{"line":[4,22,96,22],"role":"hint","opacity":0.5}]},
+    {"id":"plant","parts":[{"ellipse":[50,50,50,50],"role":"body"},{"circle":[50,38,18],"role":"thin"},{"circle":[34,58,18],"role":"thin"},{"circle":[66,58,18],"role":"thin"}]},
+    {"id":"quarterTub","parts":[{"path":[["M",100,0],["L",100,96],["Q",100,100,96,100],["C",43,98,2,57,0,4],["Q",0,0,4,0],["Z"]],"role":"body"},{"path":[["M",17,7],["L",76,7],["Q",90,8,93,24],["L",93,83],["Q",93,93,83,92],["C",44,87,13,56,8,17],["Q",7,7,17,7],["Z"]],"role":"line"},{"path":[["M",62,8],["Q",61,24,69,31],["Q",76,39,92,38]],"role":"detail"},{"path":[["M",32,28],["C",47,20,75,45,77,65],["C",76,78,58,76,42,60],["C",26,44,23,33,32,28]],"role":"detail"},{"circle":[36,15,2],"role":"hint"},{"circle":[51,16,2],"role":"hint"},{"circle":[84,49,2],"role":"hint"},{"circle":[85,64,2],"role":"hint"},{"circle":[23,42,2],"role":"hint"},{"circle":[32,57,2],"role":"hint"},{"circle":[43,68,2],"role":"hint"},{"circle":[58,77,2],"role":"hint"},{"circle":[70,40,2],"role":"hint"},{"circle":[76,47,3],"role":"detail"},{"circle":[76,47,1.2],"role":"hint"},{"polyline":[[96,26],[89,26],[89,30]],"role":"thin"},{"circle":[97,36,1.5],"role":"solid"},{"circle":[97,42,1.5],"role":"solid"},{"path":[["M",27.759,67.291],["L",32.709,72.241],["Q",33.063,72.594,33.416,72.241],["L",33.841,71.816],["Q",34.194,71.463,33.841,71.109],["L",28.891,66.159],["Q",28.537,65.806,28.184,66.159],["L",27.759,66.584],["Q",27.406,66.937,27.759,67.291],["Z"]],"role":"thin"},{"line":[29.386,67.786,32.214,70.614],"role":"hint"}]},
+    {"id":"roundTable","parts":[{"ellipse":[50,50,50,50],"role":"body"}]},
+    {"id":"rug","parts":[{"rect":[0,0,100,100],"rx":12,"role":"body","fillOpacity":0.08,"dash":[8,5]},{"rect":[10,10,80,80],"rx":8,"role":"detail","opacity":0.6}]},
+    {"id":"sectional","parts":[{"polygon":[[0,0],[100,0],[100,100],[58,100],[58,55],[0,55]],"role":"body"},{"line":[0,16,100,16],"role":"line"},{"line":[9,16,9,55],"role":"line"},{"line":[58,16,58,100],"role":"line"}]},
+    {"id":"sink","parts":[{"rect":[0,0,100,100],"rx":8.333333},{"rect":[12,18,76,50],"rx":8.333333,"role":"line"},{"circle":[50,10,5],"role":"line"}]},
+    {"id":"sofa","parts":[{"rect":[0,0,100,100],"rx":5.555556},{"line":[0,30,100,30],"role":"line"},{"line":[12,30,12,100],"role":"line"},{"line":[88,30,88,100],"role":"line"}]},
+    {"id":"stairs","parts":[{"rect":[0,0,100,100],"rx":4.444444},{"repeat":6,"step":[0,14.285714],"part":{"line":[0,14.285714,100,14.285714],"role":"thin"}},{"line":[50,96.470588,50,3.529412],"role":"thin"},{"path":[["M",38,16],["L",50,2.352941],["L",62,16]],"role":"thin"}]},
+    {"id":"stove","parts":[{"rect":[0,0,100,100],"rx":6.25},{"circle":[28,28,16],"role":"line"},{"circle":[72,28,16],"role":"line"},{"circle":[28,72,16],"role":"line"},{"circle":[72,72,16],"role":"line"}]},
+    {"id":"table","parts":[{"rect":[0,0,100,100],"rx":5}]},
+    {"id":"tallDresser","parts":[{"rect":[0,0,100,100],"role":"body"},{"line":[0,6,100,6],"role":"thin"},{"rect":[3,10,46,13],"role":"thin"},{"rect":[51,10,46,13],"role":"thin"},{"repeat":4,"step":[0,17],"part":{"rect":[3,27,94,13],"role":"thin"}},{"line":[3,95,97,95],"role":"detail"}]},
+    {"id":"toilet","parts":[{"rect":[0,0,100,100],"rx":8.333333},{"rect":[10,0,80,22],"rx":6.25,"role":"line"},{"ellipse":[50,68,34,30],"role":"line"}]},
+    {"id":"tv","parts":[{"rect":[0,0,100,100],"rx":22.222222},{"line":[32,100,68,200],"role":"line"}]},
+    {"id":"vanity","parts":[{"rect":[0,0,100,100],"rx":7.272727},{"ellipse":[50,56,20,26],"role":"line"},{"circle":[50,14,5],"role":"thin"}]},
+    {"id":"wardrobe","parts":[{"rect":[0,0,100,100],"rx":7.272727},{"line":[50,0,50,100],"role":"line"},{"line":[44,40,44,60],"role":"line"},{"line":[56,40,56,60],"role":"line"}]},
+    {"id":"washer","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[6,18,94,18],"role":"detail"},{"circle":[50,56,30],"role":"line"},{"circle":[16,9,4.5],"role":"thin"}]},
+    {"id":"waterHeater","parts":[{"ellipse":[50,50,50,50],"role":"body"},{"circle":[50,50,17],"role":"thin"}]}
+  ].map(d=>[d.id,d]));
+
+
+  // The import format contains only declarative numeric geometry. Neither SVG
+  // markup nor CSS is copied from an untrusted symbol.
+  static normalizeFurnitureSymbol(raw,fallbackId) {
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
+    const validId=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id);
+    const id=validId(raw.id)?raw.id:validId(fallbackId)?fallbackId:null;
+    if(!id||!Array.isArray(raw.parts)||!raw.parts.length||raw.parts.length>256)return null;
+    const n=v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1000000;
+    const tuple=(v,len)=>Array.isArray(v)&&v.length===len&&v.every(n);
+    const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+    const vb=tuple(raw.viewBox,4)&&raw.viewBox[2]>0&&raw.viewBox[3]>0?raw.viewBox:[0,0,100,100];
+    const roles=['body','line','thin','detail','hint','solid'];
+    const normalPart=p=>{
+      if(!p||typeof p!=='object'||Array.isArray(p))return null;
+      const out={};
+      const k=['rect','line','circle','ellipse','polygon','polyline','path'].find(k=>Object.hasOwn(p,k));
+      if(!k)return null;
+      const a=p[k];
+      if(k==='polygon'||k==='polyline'){
+        if(!Array.isArray(a)||a.length<2||a.length>256||!a.every(v=>tuple(v,2)))return null;
+      }else if(k==='path'){
+        const arity={M:2,L:2,Q:4,C:6,Z:0};
+        if(!Array.isArray(a)||!a.length||a.length>256||String(a[0]?.[0]).toUpperCase()!=='M'||!a.every(cmd=>Array.isArray(cmd)&&typeof cmd[0]==='string'&&Object.hasOwn(arity,cmd[0].toUpperCase())&&cmd.length===1+arity[cmd[0].toUpperCase()]&&cmd.slice(1).every(n)))return null;
+      }else if(!tuple(a,k==='circle'?3:4))return null;
+      if((k==='rect'||k==='ellipse')&&(a[2]<0||a[3]<0)||k==='circle'&&a[2]<0)return null;
+      out[k]=k==='path'?a.map(cmd=>[cmd[0].toUpperCase(),...cmd.slice(1)]):JSON.parse(JSON.stringify(a));
+      if(roles.includes(p.role))out.role=p.role;
+      if(p.space==='square')out.space='square';
+      if(n(p.rx))out.rx=clamp(p.rx,0,1000000);
+      if(n(p.width))out.width=clamp(p.width,0,8);
+      if(n(p.opacity))out.opacity=clamp(p.opacity,0,1);
+      if(n(p.fillOpacity))out.fillOpacity=clamp(p.fillOpacity,0,1);
+      if(Array.isArray(p.dash)&&p.dash.length&&p.dash.length<=8&&p.dash.every(n))out.dash=p.dash.map(v=>clamp(v,0,100));
+      return out;
+    };
+    const parts=[];let count=0;
+    for(const p of raw.parts){
+      if(p&&Object.hasOwn(p,'repeat')){
+        if(!Number.isInteger(p.repeat)||p.repeat<1||p.repeat>64||!tuple(p.step,2))return null;
+        const part=normalPart(p.part);
+        if(!part)return null;
+        parts.push({repeat:p.repeat,step:[...p.step],part});
+        count+=p.repeat;
+      }else{
+        const part=normalPart(p);
+        if(!part)return null;
+        parts.push(part);count++;
+      }
+      if(count>256)return null;
+    }
+    return {id,viewBox:[...vb],parts};
+  }
+
+  static normalizeImportedFurnitureSymbols(raw) {
+    const out=Object.create(null);
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))return out;
+    for(const [key,value] of Object.entries(raw).slice(0,300)){
+      const def=this.normalizeFurnitureSymbol(value,key);
+      if(def)out[def.id]=def;
+    }
+    return out;
+  }
+
+  static renderImportedFurnitureSymbol(def,w,h,color) {
+    if(!def)return '';
+    const [vx,vy,vw,vh]=def.viewBox||[0,0,100,100];
+    const roles={body:[2,1,.12],line:[2,1,0],thin:[1.5,1,0],detail:[1.5,.7,0],hint:[1,.6,0],solid:[0,.7,1]};
+    let html='';
+    for(const raw of def.parts){
+      const p=raw.part||raw;
+      const k=['rect','line','circle','ellipse','polygon','polyline','path'].find(k=>Object.hasOwn(p,k));
+      if(!k)continue;
+      const bw=p.space==='square'?Math.min(w,h):w,bh=p.space==='square'?Math.min(w,h):h;
+      const kx=bw/vw,ky=bh/vh,kl=Math.min(kx,ky);
+      const role=Object.hasOwn(roles,p.role)?p.role:((k==='rect'||k==='polygon')?'body':'line');
+      const [sw,op,fill]=roles[role];
+      const fillOpacity=p.fillOpacity??fill;
+      const attrs=' stroke="'+(role==='solid'?'none':color)+'" stroke-width="'+(p.width??sw)+'" opacity="'+(p.opacity??op)+'"'+(p.dash?' stroke-dasharray="'+p.dash.join(' ')+'"':'')+' stroke-linejoin="round" fill="'+(fillOpacity>0&&k!=='line'&&k!=='polyline'?color:'none')+'" fill-opacity="'+fillOpacity+'"';
+      for(let i=0;i<(raw.repeat||1);i++){
+        const dx=i*(raw.step?.[0]||0),dy=i*(raw.step?.[1]||0);
+        const x=v=>(v+dx-vx)*kx-bw/2,y=v=>(v+dy-vy)*ky-bh/2;
+        const a=p[k];
+        if(k==='rect')html+='<rect x="'+x(a[0])+'" y="'+y(a[1])+'" width="'+a[2]*kx+'" height="'+a[3]*ky+'" rx="'+(p.rx||0)*kl+'"'+attrs+'/>';
+        else if(k==='line')html+='<line x1="'+x(a[0])+'" y1="'+y(a[1])+'" x2="'+x(a[2])+'" y2="'+y(a[3])+'"'+attrs+'/>';
+        else if(k==='circle')html+='<circle cx="'+x(a[0])+'" cy="'+y(a[1])+'" r="'+a[2]*kl+'"'+attrs+'/>';
+        else if(k==='ellipse')html+='<ellipse cx="'+x(a[0])+'" cy="'+y(a[1])+'" rx="'+a[2]*kx+'" ry="'+a[3]*ky+'"'+attrs+'/>';
+        else if(k==='polygon'||k==='polyline')html+='<'+k+' points="'+a.map(v=>x(v[0])+','+y(v[1])).join(' ')+'"'+attrs+'/>';
+        else if(k==='path')html+='<path d="'+a.map(cmd=>cmd[0]+(cmd.length>1?' '+cmd.slice(1).map((v,j)=>j%2?y(v):x(v)).join(' '):'')).join(' ')+'"'+attrs+'/>';
+      }
+    }
+    return html;
+  }
+
+  static normalizeImportedPlan(source) {
+    if (!source || typeof source !== 'object') return null;
+    const num = (v, fallback, min=-1000000, max=1000000) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.min(max,Math.max(min,v)) : fallback;
+    const str = (v, fallback='') => typeof v === 'string' ? v.slice(0,500) : fallback;
+    const list = v => Array.isArray(v) ? v.slice(0,3000).filter(x=>x && typeof x==='object') : [];
+    const color = v => typeof v === 'string' && /^(#[0-9a-f]{3,8}|[a-z]{1,24}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%+-]+\))$/i.test(v) ? v : undefined;
+    const point = p => {
+      const x = num(p?.x,NaN), y = num(p?.y ?? p?.true,NaN);
+      return Number.isFinite(x) && Number.isFinite(y) ? {x,y} : null;
+    };
+    const width = num(source.width,1000,1,100000), height = num(source.height,600,1,100000);
+    const rotation = [0,90,180,270].includes(source.rotation) ? source.rotation : 0;
+    const palette = new Map(list(source.palette).map(p=>[str(p.name).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''),color(p.color)]));
+    const paint = v => color(v) || (typeof v==='string' ? palette.get(v.match(/^var\(--fp-color-([a-z0-9-]+)\)$/)?.[1]) : undefined);
+    const image = v => typeof v==='string' && ((v.length<=4000 && /^(\/(?!\/)|https?:\/\/)/i.test(v) &&
+      !/[\x00-\x20<>"'\\]/.test(v)) || (v.length<=2800000 && /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(v))) ? v : undefined;
+    const wall = w => {
+      const a=point({x:w.x1,y:w.y1}), b=point({x:w.x2,y:w.y2});
+      if (!a || !b || Math.hypot(a.x-b.x,a.y-b.y)<.001) return null;
+      return {x1:a.x,y1:a.y,x2:b.x,y2:b.y,thickness:num(w.thickness,undefined,.5,1000),divider:w.divider===true,kind:w.kind==='railing'?'railing':'wall'};
+    };
+    const walls=list(source.walls).map(wall).filter(Boolean);
+    const areas=list(source.areas).flatMap(a=>{
+      const points=list(a.points).map(point).filter(Boolean);
+      if (points.length<3 || points.length!==list(a.points).length) return [];
+      // Materialize room side walls for rectangular areas. Do not guess
+      // where side overrides on irregular polygons belong.
+      if (a.sideWalls && points.length===4) {
+        const xs=[...new Set(points.map(p=>p.x))].sort((a,b)=>a-b),ys=[...new Set(points.map(p=>p.y))].sort((a,b)=>a-b);
+        if(xs.length===2 && ys.length===2 && new Set(points.map(p=>p.x+','+p.y)).size===4) {
+          const [l,r]=xs,[t,b]=ys;
+          for(const [side,edge] of Object.entries({top:[l,t,r,t],bottom:[l,b,r,b],left:[l,t,l,b],right:[r,t,r,b]})) {
+            const v=a.sideWalls[side];
+            const segments=Array.isArray(v)?list(v):[{start:0,end:1,state:v}];
+            for(const seg of segments) {
+              if (!['wall','divider'].includes(seg.state)) continue;
+              const start=num(seg.start,0,0,1),end=num(seg.end,1,0,1);
+              if(end<=start)continue;
+              const [x1,y1,x2,y2]=edge;
+              walls.push({x1:x1+(x2-x1)*start,y1:y1+(y2-y1)*start,x2:x1+(x2-x1)*end,y2:y1+(y2-y1)*end,divider:seg.state==='divider',kind:'wall'});
+            }
+          }
+        }
+      }
+      return [{points,name:str(a.name),showName:a.showName!==false,labelSize:num(a.labelSize,16,3,150),
+        color:paint(a.color),opacity:num(a.opacity,.10,0,1),borderColor:paint(a.borderColor),borderWidth:num(a.borderWidth,1,0,30)}];
+    });
+    const openings=list(source.openings).flatMap(o=>{
+      const p=point(o),length=num(o.length,0,0,100000);
+      if(!p || !length || !['door','window','passage','skylight'].includes(o.type)) return [];
+      return [{...p,length,angle:num(o.angle,0,-360,360),type:o.type,motion:str(o.motion,'swing'),
+        flipH:o.flipH===true,flipV:o.flipV===true,invert:o.invert===true,open:o.type==='passage'||(o.type==='door'&&!o.entity&&(!o.motion||o.motion==='swing')&&o.invert!==true),
+        entity:typeof o.entity==='string'&&/^[a-z_]+\.[a-z0-9_]+$/.test(o.entity)?o.entity:undefined}];
+    });
+    const furniture=list(source.furniture).flatMap(f=>{
+      const p=point(f),w=num(f.w,0,0,100000),h=num(f.h,0,0,100000);
+      if(!p||!w||!h)return [];
+      return [{...p,w,h,type:str(f.type),angle:num(f.angle,0,-360,360),hand:f.hand==='left'?'left':undefined,color:paint(f.color)}];
+    });
+    const texts=list(source.texts).flatMap(t=>{
+      const p=point(t);return p&&typeof t.text==='string'?[{...p,text:str(t.text),size:num(t.size,16,3,150),angle:num(t.angle,0,-360,360),color:paint(t.color)}]:[];
+    });
+    const items=list(source.items).flatMap(i=>{
+      const p=point(i);
+      return p&&typeof i.entity==='string'&&/^(light|switch|scene|input_boolean|binary_sensor|sensor)\.[a-z0-9_]+$/.test(i.entity)
+        ?[{...p,entity:i.entity,name:str(i.name),size:num(i.size,undefined,12,160),glow:i.glow===true,
+          icon:typeof i.icon==='string'&&/^mdi:[a-z0-9-]+$/.test(i.icon)?i.icon:undefined,showIcon:i.showIcon!==false}]:[];
+    });
+    return {width,height,rotation,skin:['odnetnin','pastel','tron'].includes(source.skin)?source.skin:'default',
+      appearance:source.appearance==='line-art'?'line-art':'normal',image:image(source.image),imageFit:['stretch','cover','contain'].includes(source.imageFit)?source.imageFit:'stretch',
+      imageOpacity:num(source.imageOpacity,1,0,1),walls: walls.slice(0,6000),areas,openings,furniture,texts,items,symbols:this.normalizeImportedFurnitureSymbols(source.symbols)};
+  }
+
+
+
+  static areaSetupLayout(hass,ids) {
+    const registry=hass?.entities||{},devices=hass?.devices||{},areas=hass?.areas||{};
+    const groups=new Map();
+    for(const id of [...new Set(ids)]){
+      if(!/^light\.[a-z0-9_]+$/.test(id))continue;
+      const entry=registry[id],area=entry?.area_id||devices[entry?.device_id]?.area_id||'__unassigned__';
+      if(!groups.has(area))groups.set(area,[]);
+      groups.get(area).push(id);
+    }
+    const entries=[...groups.entries()].sort((a,b)=>String(areas[a[0]]?.name||a[0]).localeCompare(String(areas[b[0]]?.name||b[0])));
+    const width=1000,columns=Math.max(1,Math.ceil(Math.sqrt(entries.length*1.5))),rows=Math.max(1,Math.ceil(entries.length/columns)),height=Math.max(450,rows*280);
+    const tileW=width/columns,tileH=height/rows,positions={},zones=[];
+    entries.forEach(([id,members],i)=>{
+      const x=i%columns*tileW,y=Math.floor(i/columns)*tileH,pad=15;
+      zones.push({name:areas[id]?.name||(id==='__unassigned__'?'Unassigned':id),points:[{x:x+pad,y:y+pad},{x:x+tileW-pad,y:y+pad},{x:x+tileW-pad,y:y+tileH-pad},{x:x+pad,y:y+tileH-pad}],showName:true,labelSize:16,opacity:.09,borderWidth:1,borderColor:'#999999'});
+      const nc=Math.max(1,Math.ceil(Math.sqrt(members.length*tileW/tileH))),nr=Math.max(1,Math.ceil(members.length/nc));
+      members.forEach((m,j)=>{positions[m]={x:100*(x+pad+(tileW-2*pad)*(j%nc+1)/(nc+1))/width,y:100*(y+pad+(tileH-2*pad)*(Math.floor(j/nc)+1)/(nr+1))/height};});
+    });
+    return {entities:Object.keys(positions),positions,aspect_ratio:width+':'+height,floorplan_geometry:{width,height,areas:zones},tap_room_to_select:true};
+  }
+
+  static geometryEditorDraft(config) {
+    let plan=SpatialLightColorCard.normalizeImportedPlan(config.floorplan_geometry);
+    const proto=SpatialLightColorCard.prototype;
+    if(!plan){
+      const ratio=proto._normalizeAspectRatio(config.aspect_ratio);
+      const width=1000,height=ratio?width*ratio.h/ratio.w:Math.max(100,2*(Number(config.canvas_height)||450));
+      const bg=proto._normalizeBackgroundImage(config.background_image);
+      plan=SpatialLightColorCard.normalizeImportedPlan({width,height,image:bg?.url,
+        imageFit:bg?.size==='contain'?'contain':bg?.size==='cover'?'cover':'stretch',imageOpacity:bg?.opacity});
+    }
+    const frame=SpatialLightColorCard.importedPlanFrame(plan);
+    const fromPercent=(x,y)=>{
+      const a=x*frame.W/100,b=y*frame.H/100;
+      if(plan.rotation===90)return {x:b,y:plan.height-a};
+      if(plan.rotation===180)return {x:plan.width-a,y:plan.height-b};
+      if(plan.rotation===270)return {x:plan.width-b,y:a};
+      return {x:a,y:b};
+    };
+    // Existing standalone shadow walls are editable geometry too.
+    const key=w=>[w.x1,w.y1,w.x2,w.y2].map(v=>Math.round(v*1e5)).join(',');
+    const derived=new Set(SpatialLightColorCard.planShadowWalls(plan).map(key));
+    for(const w of proto._normalizeGlowWalls(config.glow_walls)){
+      if(derived.has(key(w)))continue;
+      const a=fromPercent(w.x1,w.y1),b=fromPercent(w.x2,w.y2);
+      if(Math.hypot(a.x-b.x,a.y-b.y)>.001)plan.walls.push({x1:a.x,y1:a.y,x2:b.x,y2:b.y,kind:'wall'});
+    }
+    const ids=(config.entities||[]).filter(id=>typeof id==='string'&&/^[a-z_]+\.[a-z0-9_]+$/.test(id));
+    const cols=Math.max(1,Math.ceil(Math.sqrt(ids.length*1.5))),rows=Math.max(1,Math.ceil(ids.length/cols));
+    const lights=ids.map((id,i)=>{
+      const p=config.positions?.[id],x=Number(p?.x),y=Number(p?.y);
+      const placed=p?.x!=null&&p?.y!=null&&Number.isFinite(x)&&Number.isFinite(y);
+      return {id,...fromPercent(placed?x:100*(i%cols+1)/(cols+1),placed?y:100*(Math.floor(i/cols)+1)/(rows+1)),...(!placed?{placementPending:true}:{})};
+    });
+    return {plan,lights};
+  }
+
+  // Placement progress belongs to the transactional editor draft, not YAML.
+  static geometryPlacementQueue(draft) {
+    return draft.lights.filter(l=>l.id.startsWith('light.')&&l.placementPending).map(l=>l.id);
+  }
+
+  static placeGeometryLight(draft,id,p) {
+    const light=draft.lights.find(l=>l.id===id&&l.id.startsWith('light.'));
+    if(!light||!Number.isFinite(p?.x)||!Number.isFinite(p?.y))return false;
+    light.x=Math.max(0,Math.min(draft.plan.width,p.x));
+    light.y=Math.max(0,Math.min(draft.plan.height,p.y));
+    delete light.placementPending;
+    return true;
+  }
+
+  // Do not turn on unsupported lights as a fallback, or flash a known group.
+  static geometryIdentifyService(hass,id) {
+    if(typeof id!=='string'||!/^light\.[a-z0-9_]+$/.test(id))return null;
+    const st=hass?.states?.[id],a=st?.attributes||{};
+    if(!['on','off'].includes(st?.state)||!(Number(a.supported_features)&8)||
+       Array.isArray(a.entity_id)||a.is_hue_group||hass?.entities?.[id]?.platform==='group')return null;
+    // Request the original power state with a native short flash. Integrations
+    // differ in their flash behavior; never simulate with a delayed restore.
+    return st.state==='on'?'turn_on':'turn_off';
+  }
+
+  static async identifyGeometryLight(hass,id) {
+    const service=this.geometryIdentifyService(hass,id);
+    if(!service||typeof hass?.callService!=='function')return false;
+    await hass.callService('light',service,{entity_id:id,flash:'short'});
+    return true;
+  }
+
+  static geometryEditorConfig(draft,base) {
+    const p=SpatialLightColorCard.normalizeImportedPlan(draft.plan);
+    if(!p)throw Error('Invalid floor geometry');
+    const frame=SpatialLightColorCard.importedPlanFrame(p),positions={},entities=[];
+    for(const l of draft.lights){
+      if(typeof l.id!=='string'||!/^[a-z_]+\.[a-z0-9_]+$/.test(l.id)||!Number.isFinite(l.x)||!Number.isFinite(l.y)||Object.hasOwn(positions,l.id))continue;
+      entities.push(l.id);positions[l.id]=frame.percent(l.x,l.y);
+    }
+    // The native entity list/positions, not the imported item's former
+    // coordinates, are authoritative for a detached geometry.
+    p.items=[];
+    const result={...base,entities,positions,aspect_ratio:frame.W+':'+frame.H,floorplan_geometry:p,
+      glow_walls:SpatialLightColorCard.planShadowWalls(p)};
+    if(p.openings.some(o=>o.type==='door'&&o.entity)&&base.dynamic_doors!==false)result.dynamic_doors=true;
+    if((base.entities||[]).includes(result.default_entity)&&!entities.includes(result.default_entity))delete result.default_entity;
+    delete result.easy_floorplan;delete result.easy_floorplan_floor;
+    return result;
+  }
+
+
+  static checkGeometryDraft(draft,tolerance=8) {
+    const p=draft.plan,walls=p.walls||[],issues=[],duplicates=new Set();
+    const pt=(w,n)=>({x:w['x'+n],y:w['y'+n]});
+    const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+    for(let i=0;i<walls.length;i++){
+      const w=walls[i],a=pt(w,1),b=pt(w,2);
+      if(dist(a,b)<.01){issues.push({kind:'zero',i,label:'Wall '+(i+1)+' has no length',fix:true});duplicates.add(i);continue;}
+      for(let j=0;j<i;j++){
+        if(duplicates.has(j))continue;
+        const v=walls[j],c=pt(v,1),d=pt(v,2);
+        if((dist(a,c)<.01&&dist(b,d)<.01||dist(a,d)<.01&&dist(b,c)<.01)&&!!w.divider===!!v.divider&&(w.kind||'wall')===(v.kind||'wall')){
+          issues.push({kind:'duplicate',i,j,label:'Wall '+(i+1)+' duplicates wall '+(j+1),fix:true});duplicates.add(i);break;
+        }
+      }
+    }
+    for(let i=0;i<walls.length;i++){
+      if(duplicates.has(i))continue;
+      for(const end of [1,2]){
+        const a=pt(walls[i],end);let nearest=null;
+        for(let j=0;j<walls.length;j++){
+          if(j===i||duplicates.has(j))continue;
+          for(const k of [1,2]){
+            const d=dist(a,pt(walls[j],k));
+            if(d<=.01){nearest={d:0};break;}
+            if(d<=tolerance&&(!nearest||d<nearest.d))nearest={j,k,d};
+          }
+          if(nearest?.d===0)break;
+        }
+        if(nearest?.d>0&&i<nearest.j)issues.push({kind:'gap',i,end,j:nearest.j,k:nearest.k,label:'Small gap between walls '+(i+1)+' and '+(nearest.j+1),fix:true});
+      }
+    }
+    (p.openings||[]).forEach((o,i)=>{
+      if(o.type!=='skylight'&&!this.nearestGeometryWall(p,o.x,o.y,tolerance))
+        issues.push({kind:'opening',i,label:'Opening '+(i+1)+' is not attached to a wall',fix:false});
+    });
+    for(const l of draft.lights||[])if(l.x<0||l.y<0||l.x>p.width||l.y>p.height)issues.push({kind:'outside',label:l.id+' is outside the plan',fix:false});
+    return issues.slice(0,200);
+  }
+
+  static repairGeometryIssue(draft,issue) {
+    const walls=draft.plan.walls;
+    if(!issue?.fix||!walls[issue.i])return false;
+    if(issue.kind==='duplicate'||issue.kind==='zero'){walls.splice(issue.i,1);return true;}
+    if(issue.kind==='gap'&&walls[issue.j]){
+      walls[issue.i]['x'+issue.end]=walls[issue.j]['x'+issue.k];
+      walls[issue.i]['y'+issue.end]=walls[issue.j]['y'+issue.k];
+      return true;
+    }
+    return false;
+  }
+
+  static nearestGeometryWall(plan,x,y,maxDistance=Infinity) {
+    let best=null;
+    for(const w of plan.walls){
+      if(w.divider||w.kind==='railing')continue;
+      const dx=w.x2-w.x1,dy=w.y2-w.y1,len=Math.hypot(dx,dy);
+      if(!len)continue;
+      const t=Math.max(0,Math.min(1,((x-w.x1)*dx+(y-w.y1)*dy)/(len*len)));
+      const px=w.x1+t*dx,py=w.y1+t*dy,d=Math.hypot(x-px,y-py);
+      if(d<=maxDistance&&(!best||d<best.d))best={wall:w,x:px,y:py,d,len,t,angle:Math.atan2(dy,dx)*180/Math.PI};
+    }
+    return best;
+  }
+
+  static importedPlanFrame(p) {
+    const {width:w,height:h,rotation:r}=p;
+    const W=r===90||r===270?h:w,H=r===90||r===270?w:h;
+    const rotate=(x,y)=>r===90?[h-y,x]:r===180?[w-x,h-y]:r===270?[y,w-x]:[x,y];
+    const percent=(x,y)=>{const [a,b]=rotate(x,y);return {x:100*a/W,y:100*b/H};};
+    const transform=r===90?'translate('+h+' 0) rotate(90)':r===180?'translate('+w+' '+h+') rotate(180)':r===270?'translate(0 '+w+') rotate(-90)':'';
+    return {W,H,percent,transform};
+  }
+
+  // Cut intervals where a compatible, aligned opening lies on a wall.
+  // Windows remain shadow blockers; passages and statically open doors do not.
+  static importedWallSegments(p, shadow=false) {
+    const out=[];
+    for(const w of p.walls) {
+      if(shadow&&(w.divider||w.kind==='railing'))continue;
+      const dx=w.x2-w.x1,dy=w.y2-w.y1,len=Math.hypot(dx,dy);
+      if(!len)continue;
+      const ux=dx/len,uy=dy/len;
+      const gaps=[];
+      for(const o of p.openings) {
+        if(o.type==='skylight'||(shadow&&!(o.type==='passage'||(o.type==='door'&&o.open))))continue;
+        const angle=o.angle*Math.PI/180;
+        if(Math.abs(ux*Math.sin(angle)-uy*Math.cos(angle))>.08)continue;
+        const rx=o.x-w.x1,ry=o.y-w.y1;
+        if(Math.abs(rx*uy-ry*ux)>Math.max(4,(w.thickness||8)/2+1))continue;
+        const center=rx*ux+ry*uy;
+        let low=center-o.length/2,high=center+o.length/2;
+        if(shadow&&o.type==='door'&&o.dynamicAmount!=null&&o.motion!=='swing'){
+          const gap=o.length*o.dynamicAmount;
+          const forward=ux*Math.cos(angle)+uy*Math.sin(angle)>=0;
+          if(forward!==o.flipH)low=high-gap;else high=low+gap;
+        }
+        const start=Math.max(0,low),end=Math.min(len,high);
+        if(end>start)gaps.push([start,end]);
+      }
+      gaps.sort((a,b)=>a[0]-b[0]);
+      const emit=(a,b)=>{if(b-a>.001)out.push({...w,x1:w.x1+ux*a,y1:w.y1+uy*a,x2:w.x1+ux*b,y2:w.y1+uy*b});};
+      let cursor=0;
+      for(const [a,b] of gaps){emit(cursor,a);cursor=Math.max(cursor,b);}
+      emit(cursor,len);
+    }
+    if(shadow)for(const o of p.openings){
+      if(o.type!=='door'||o.motion!=='swing'||!(o.dynamicAmount>0))continue;
+      const a=o.angle*Math.PI/180,theta=o.dynamicAmount*Math.PI/2,l=o.length/2;
+      const map=(x,y)=>{x*=o.flipH?-1:1;y*=o.flipV?-1:1;return {x:o.x+x*Math.cos(a)-y*Math.sin(a),y:o.y+x*Math.sin(a)+y*Math.cos(a)};};
+      const hinge=map(-l,0),tip=map(-l+o.length*Math.cos(theta),-o.length*Math.sin(theta));
+      out.push({x1:hinge.x,y1:hinge.y,x2:tip.x,y2:tip.y});
+    }
+    return out;
+  }
+
+  static importEasyFloorplan(source,floorId,base={}) {
+    const floors=this.easyFloorplanFloors(source);
+    const floor=floorId!=null?floors.find(f=>f.id===floorId):floors.find(f=>f.id===source.defaultFloor)||floors[0];
+    if(!floor)throw Error('Floor not found.');
+    const p=this.normalizeImportedPlan({...source,...floor, width:source.width,height:source.height,rotation:source.rotation,skin:source.skin,appearance:source.appearance,palette:source.palette});
+    const frame=this.importedPlanFrame(p),positions={},labels={},sizes={},glows={},entities=[],canvasElements=[];
+    let duplicates=0;
+    for(const i of p.items) {
+      if(i.entity.startsWith('sensor.')){
+        canvasElements.push({id:'efp_sensor_'+canvasElements.length,type:'sensor',entity:i.entity,
+          position:frame.percent(i.x,i.y),label:i.name||null,icon:i.icon||null,show_icon:i.showIcon});
+        continue;
+      }
+      if(Object.hasOwn(positions,i.entity)){duplicates++;continue;}
+      entities.push(i.entity);
+      positions[i.entity]=frame.percent(i.x,i.y);
+      if(i.name)labels[i.entity]=i.name;
+      if(i.size)sizes[i.entity]=i.size;
+      if(i.glow&&i.entity.startsWith('light.'))glows[i.entity]={enabled:true,shape:'round'};
+    }
+    const walls=this.importedWallSegments(p,true).map(w=>{
+      const a=frame.percent(w.x1,w.y1),b=frame.percent(w.x2,w.y2);
+      return {x1:a.x,y1:a.y,x2:b.x,y2:b.y};
+    });
+    const config={...base,type:'custom:spatial-light-color-card',entities,positions,aspect_ratio:frame.W+':'+frame.H,
+      title:base.title||source.title||floor.name||'',floorplan_geometry:p,glow_walls:walls,
+      label_overrides:labels,size_overrides:sizes,glow_overrides:glows,canvas_elements:canvasElements};
+    delete config.easy_floorplan;delete config.easy_floorplan_floor;
+    delete config.background_image;
+    if(!entities.includes(config.default_entity))delete config.default_entity;
+    return {config,duplicates};
+  }
+
+  static findEasyFloorplanCards(raw) {
+    const cards=[];
+    const visit=(x,path,depth)=>{
+      if(!x||typeof x!=='object'||depth>25)return;
+      if(x.type==='custom:easy-floorplan-card'){cards.push({config:x,label:(x.title||'Easy Floorplan')+' — '+path});return;}
+      if(Array.isArray(x))x.forEach((v,i)=>visit(v,path+' / '+(i+1),depth+1));
+      else for(const k of ['views','sections','cards','card'])if(x[k])visit(x[k],path+' / '+k,depth+1);
+    };
+    visit(raw,'Dashboard',0);return cards;
+  }
+
+
+  static doorOpenFraction(o,states) {
+    if(o.type==='passage')return 1;
+    if(o.type!=='door'||o.motion==='fixed')return 0;
+    if(!o.entity)return o.open?1:0;
+    const st=states?.[o.entity];
+    if(!st||['unknown','unavailable'].includes(st.state))return 0;
+    let amount;
+    if(o.entity.startsWith('cover.')&&Number.isFinite(st.attributes?.current_position))
+      amount=Math.max(0,Math.min(1,st.attributes.current_position/100));
+    else if(['on','open','opening'].includes(st.state))amount=1;
+    else if(['off','closed','closing'].includes(st.state))amount=0;
+    else return 0;
+    return o.invert?1-amount:amount;
+  }
+
+  static dynamicOpeningPlan(plan,states) {
+    return {...plan,openings:plan.openings.map(o=>{
+      if(o.type!=='door'||!o.entity)return o;
+      const amount=this.doorOpenFraction(o,states);
+      return {...o,open:amount>0,dynamicAmount:amount};
+    })};
+  }
+
+  static planShadowWalls(p) {
+    const frame=this.importedPlanFrame(p);
+    return this.importedWallSegments(p,true).map(w=>{
+      const a=frame.percent(w.x1,w.y1),b=frame.percent(w.x2,w.y2);
+      return {x1:a.x,y1:a.y,x2:b.x,y2:b.y};
+    });
+  }
+
+  _getEffectiveGlowWalls() {
+    return this._dynamicGlowWalls||this._config.glow_walls||[];
+  }
+
+  _syncDynamicDoors(repaint=true) {
+    const p=this._config.floorplan_geometry;
+    if(!this._config.dynamic_doors||!p){this._dynamicPlan=null;this._dynamicGlowWalls=null;return false;}
+    const next=SpatialLightColorCard.dynamicOpeningPlan(p,this._hass?.states);
+    const key=JSON.stringify(next.openings.map(o=>o.dynamicAmount??null));
+    if(key===this._dynamicDoorKey&&this._dynamicPlan)return false;
+    this._dynamicDoorKey=key;this._dynamicPlan=next;
+    const keyOf=w=>[w.x1,w.y1,w.x2,w.y2].map(v=>Math.round(v*1e5)).join(',');
+    const old=new Set(SpatialLightColorCard.planShadowWalls(p).map(keyOf));
+    const extra=(this._config.glow_walls||[]).filter(w=>!old.has(keyOf(w)));
+    this._dynamicGlowWalls=[...SpatialLightColorCard.planShadowWalls(next),...extra];
+    this._wallConfigVersion=(this._wallConfigVersion||0)+1;
+    this._wallMaskPerEntity={};this._wallMaskCache?.clear();this._sharedFieldMasks?.clear();
+    if(repaint){
+      const svg=this.shadowRoot?.querySelector('.imported-floorplan');
+      if(svg)svg.outerHTML=this._renderImportedPlan(next);
+    }
+    return true;
+  }
+
+  _renderImportedPlan(p=this._dynamicPlan||this._config.floorplan_geometry) {
+    if(!p)return '';
+    const {W,H,transform}=SpatialLightColorCard.importedPlanFrame(p);
+    const skins={
+      default:['var(--surface-primary)','var(--text-secondary)','var(--text-primary)','#a0a0a0','var(--accent-primary)',8],
+      odnetnin:['#fffdf7','#3b3b3b','#3b3b3b','#b9b3a7','#e4444c',10],
+      pastel:['#fdf7f9','#8b8296','#4a4453','#d8cfe0','#a8c8ec',7],
+      tron:['#05080c','#7de3ff','#cdf6ff','#1e4b57','#22d3ee',5]
+    };
+    const [paper,ink,text,furn,accent,thickness]=p.appearance==='line-art'?['#fff','#222','#222','#aaa','#888',8]:skins[p.skin];
+    const e=v=>this._escapeHtml(v);
+    const line=(a,b,c,d,stroke=ink,extra='')=>'<line x1="'+a+'" y1="'+b+'" x2="'+c+'" y2="'+d+'" stroke="'+e(stroke)+'" '+extra+'/>';
+    const label=(x,y,value,size,color=text,angle=0)=>'<text x="'+x+'" y="'+y+'" fill="'+e(color)+'" font-size="'+size+'" text-anchor="middle" dominant-baseline="central" transform="rotate('+angle+' '+x+' '+y+')">'+e(value)+'</text>';
+    const area=p.areas.map(a=>'<polygon points="'+a.points.map(v=>v.x+','+v.y).join(' ')+'" fill="'+e(a.color||accent)+'" fill-opacity="'+a.opacity+'" stroke="'+e(a.borderColor||'none')+'" stroke-width="'+a.borderWidth+'"/>').join('');
+    const walls=SpatialLightColorCard.importedWallSegments(p).map(w=>line(w.x1,w.y1,w.x2,w.y2,ink,'stroke-width="'+(w.divider?1:(w.thickness||thickness)*(w.kind==='railing'?.4:1))+'" '+(w.divider?'stroke-dasharray="5 4"':''))).join('');
+    const openings=p.openings.map(o=>{
+      if(o.type==='passage')return '';
+      const l=o.length/2, mirror=' scale('+(o.flipH?-1:1)+' '+(o.flipV?-1:1)+')';
+      let body;
+      if(o.type==='door'&&o.motion==='swing'&&o.open){
+        const theta=(o.dynamicAmount??1)*Math.PI/2;
+        const tipX=-l+o.length*Math.cos(theta),tipY=-o.length*Math.sin(theta);
+        body=line(-l,0,tipX,tipY,ink,'stroke-width="2"')+
+          '<path d="M '+l+' 0 A '+o.length+' '+o.length+' 0 0 0 '+tipX+' '+tipY+'" fill="none" stroke="'+e(ink)+'" stroke-width="1" stroke-dasharray="3 3"/>';
+      }else if(o.type==='door'&&o.open&&o.dynamicAmount!=null){
+        body=o.dynamicAmount>=1?'':line(-l,0,l-o.length*o.dynamicAmount,0,ink,'stroke-width="3"');
+      }
+      else if(o.type==='window')body=line(-l,-2,l,-2,accent)+line(-l,2,l,2,accent)+line(-l,-3,-l,3)+line(l,-3,l,3);
+      else if(o.type==='skylight')body='<rect x="'+(-l)+'" y="'+(-l/2)+'" width="'+o.length+'" height="'+l+'" fill="none" stroke="'+e(accent)+'" stroke-dasharray="3 3"/>';
+      else body=line(-l,0,l,0,ink,'stroke-width="3"');
+      return '<g transform="translate('+o.x+' '+o.y+') rotate('+o.angle+')'+mirror+'">'+body+'</g>';
+    }).join('');
+    const furniture=p.furniture.map(f=>{
+      const c=e(f.color||furn),x=-f.w/2,y=-f.h/2;
+      const def=Object.hasOwn(p.symbols||{},f.type)?p.symbols[f.type]
+        :Object.hasOwn(SpatialLightColorCard.EASY_FLOORPLAN_SYMBOLS,f.type)?SpatialLightColorCard.EASY_FLOORPLAN_SYMBOLS[f.type]:null;
+      const body=SpatialLightColorCard.renderImportedFurnitureSymbol(def,f.w,f.h,c)
+        ||'<rect x="'+x+'" y="'+y+'" width="'+f.w+'" height="'+f.h+'" rx="2" fill="'+c+'" fill-opacity=".12" stroke="'+c+'" stroke-width="2"/>';
+      return '<g transform="translate('+f.x+' '+f.y+') rotate('+f.angle+')'+(f.hand==='left'?' scale(-1 1)':'')+'">'+body+'</g>';
+    }).join('');
+    const names=p.areas.filter(a=>a.showName&&a.name).map(a=>label(a.points.reduce((s,v)=>s+v.x,0)/a.points.length,a.points.reduce((s,v)=>s+v.y,0)/a.points.length,a.name,a.labelSize)).join('');
+    const texts=p.texts.map(t=>label(t.x,t.y,t.text,t.size,t.color||text,t.angle)).join('');
+    const img=p.image?'<image href="'+e(p.image)+'" width="'+p.width+'" height="'+p.height+'" opacity="'+p.imageOpacity+'" preserveAspectRatio="'+(p.imageFit==='stretch'?'none':p.imageFit==='cover'?'xMidYMid slice':'xMidYMid meet')+'"/>':'';
+    return '<svg class="imported-floorplan" aria-hidden="true" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none"><g transform="'+transform+'"><rect width="'+p.width+'" height="'+p.height+'" fill="'+paper+'"/>'+img+area+furniture+walls+openings+names+texts+'</g></svg>';
+  }
+
+
+  static normalizeEasyFloorplanSource(raw) {
+    if(!raw || typeof raw!=='object' || Array.isArray(raw))throw Error('easy_floorplan_source must be an object.');
+    if(typeof raw.view!=='string'||!raw.view.trim())throw Error('easy_floorplan_source.view must identify a dashboard view.');
+    if(raw.dashboard!=null&&typeof raw.dashboard!=='string')throw Error('Source dashboard must be a URL path.');
+    if(raw.card_index!=null&&(!Number.isInteger(raw.card_index)||raw.card_index<0))throw Error('Source card_index must be a non-negative integer.');
+    if(raw.floor!=null&&typeof raw.floor!=='string')throw Error('Source floor must be a floor ID.');
+    return {view:raw.view.trim(),...(raw.dashboard?{dashboard:raw.dashboard.trim()}:{}),...(raw.card_index!=null?{card_index:raw.card_index}:{}),...(raw.floor!=null?{floor:raw.floor}:{})};
+  }
+
+  static resolveEasyFloorplanSource(dashboard,source) {
+    const view=dashboard?.views?.find((v,i)=>(v.path||String(i))===source.view);
+    if(!view)throw Error('Easy Floorplan source view not found: '+source.view);
+    const cards=this.findEasyFloorplanCards(view);
+    if(source.card_index==null&&cards.length>1)throw Error('Several Easy Floorplan cards found; set card_index (zero-based).');
+    const card=cards[source.card_index??0]?.config;
+    if(!card)throw Error('Easy Floorplan source card not found.');
+    return card;
+  }
+
+  _stopFloorplanSourceWatch() {
+    this._floorplanRequest=(this._floorplanRequest||0)+1;
+    this._floorplanWatchRequest=(this._floorplanWatchRequest||0)+1;
+    try{this._floorplanUnsubscribe?.();}catch(_){}
+    this._floorplanUnsubscribe=null;
+    this._floorplanConnection=null;
+    if(this._floorplanReloadTimer)clearTimeout(this._floorplanReloadTimer);
+    this._floorplanReloadTimer=null;
+    this._floorplanLoading=false;
+  }
+
+  _watchFloorplanSource() {
+    const connection=this._hass?.connection;
+    if(!this.isConnected||!this._floorplanSource||!connection||connection===this._floorplanConnection)return;
+    this._stopFloorplanSourceWatch();
+    this._floorplanConnection=connection;
+    const token=this._floorplanWatchRequest;
+    if(typeof connection.subscribeEvents==='function'){
+      Promise.resolve(connection.subscribeEvents(event=>{
+        if(token!==this._floorplanWatchRequest)return;
+        const path=event.data?.url_path||null;
+        if(path!==(this._floorplanSource?.dashboard||null))return;
+        if(this._floorplanReloadTimer)clearTimeout(this._floorplanReloadTimer);
+        this._floorplanReloadTimer=setTimeout(()=>{this._floorplanReloadTimer=null;this._reloadFloorplanSource();},150);
+      },'lovelace_updated')).then(unsub=>{
+        if(this.isConnected&&token===this._floorplanWatchRequest)this._floorplanUnsubscribe=unsub;
+        else unsub();
+      }).catch(()=>{/* Manual refresh and reconnect still work. */});
+    }
+    this._reloadFloorplanSource();
+  }
+
+  _updateFloorplanSourceStatus() {
+    const node=this.shadowRoot?.getElementById('floorplanSourceStatus');
+    if(!node)return;
+    node.hidden=!this._floorplanSource;
+    const label=node.querySelector('span');
+    if(label)label.textContent=this._floorplanError
+      ? (this._floorplanHasPlan?'Using last loaded plan. ':'')+this._floorplanError
+      : this._floorplanLoading?'Loading linked floor plan…':'Linked floor plan';
+    const button=node.querySelector('button');
+    if(button)button.disabled=!!this._floorplanLoading;
+  }
+
+  async _reloadFloorplanSource() {
+    if(!this.isConnected||!this._floorplanSource||!this._hass?.callWS)return false;
+    const request=++this._floorplanRequest,source=this._floorplanSource,base=this._floorplanLocalConfig;
+    this._floorplanLoading=true;
+    this._floorplanError=null;
+    this._updateFloorplanSourceStatus();
+    try{
+      const dashboard=await this._hass.callWS({type:'lovelace/config',url_path:source.dashboard||null});
+      if(request!==this._floorplanRequest||!this.isConnected)return false;
+      const original=SpatialLightColorCard.resolveEasyFloorplanSource(dashboard,source);
+      const imported=SpatialLightColorCard.importEasyFloorplan(original,source.floor??base.easy_floorplan_floor,base).config;
+      const key=JSON.stringify(imported);
+      if(this._floorplanHasPlan&&key===this._floorplanResolvedKey)return true;
+      // Source owns drawing coordinates; receiving card owns control options.
+      const nextEntities=new Set(imported.entities),oldEntities=new Set(this._config.entities||[]);
+      this._cancelActiveInteractions();
+      this._selectedLights=new Set([...this._selectedLights].filter(id=>nextEntities.has(id)));
+      this._history=[];this._historyIndex=-1;
+      // Geometry-only edits must not erase the light-state undo history.
+      // Clear it only if entity membership changed and the recorded commands
+      // may target fixtures no longer in this card.
+      if(oldEntities.size!==nextEntities.size||[...oldEntities].some(id=>!nextEntities.has(id))){
+        this._lightUndoStack=[];this._lightRedoStack=[];this._openUndoStep=null;this._expectedChanges?.clear();
+      }
+      this._floorplanResolvedKey=key;
+      this._floorplanHasPlan=true;
+      this._floorplanError=null;
+      this._floorplanLoading=false;
+      this._applyConfig(imported);
+      return true;
+    }catch(err){
+      if(request!==this._floorplanRequest)return false;
+      this._floorplanError=String(err?.message||err);
+      return false;
+    }finally{
+      if(request===this._floorplanRequest){
+        this._floorplanLoading=false;
+        this._updateFloorplanSourceStatus();
+      }
+    }
+  }
+
   /** Home Assistant integration */
   setConfig(config) {
+    this._stopFloorplanSourceWatch();
+    this._floorplanSource=null;
+    this._floorplanError=null;
+    this._floorplanHasPlan=false;this._floorplanResolvedKey=null;
+    if(config.easy_floorplan_source){
+      this._floorplanSource=SpatialLightColorCard.normalizeEasyFloorplanSource(config.easy_floorplan_source);
+      this._floorplanLocalConfig=JSON.parse(JSON.stringify(config));
+      this._selectedLights.clear();
+      // No guessing or dispatch to stale entities before a source resolves.
+      this._applyConfig({...config,entities:[],positions:{},default_entity:null,canvas_elements:[],floorplan_geometry:null,easy_floorplan:null});
+      this._watchFloorplanSource();
+      return;
+    }
+    this._floorplanLocalConfig=null;
+    this._applyConfig(config);
+  }
+
+  _applyConfig(config) {
+    if (config.easy_floorplan) config = SpatialLightColorCard.importEasyFloorplan(config.easy_floorplan,config.easy_floorplan_floor,config).config;
     if (!config.entities || !Array.isArray(config.entities)) {
       throw new Error('You must specify entities as an array');
     }
@@ -222,6 +964,8 @@ class SpatialLightColorCard extends HTMLElement {
       tempMax = parseFloat(config.temperature_max);
     }
 
+    this._autoImageRatio=null;
+    if(!config.show_multi_select)this._multiSelect=false;
     const backgroundImage = this._normalizeBackgroundImage(config.background_image);
 
     // Normalize light_size (can be number for pixels)
@@ -263,6 +1007,8 @@ class SpatialLightColorCard extends HTMLElement {
       always_show_controls: config.always_show_controls || false,
       default_entity: config.default_entity || null,
       controls_below: config.controls_below !== false,
+      floating_controls_draggable: config.floating_controls_draggable === true,
+      floating_controls_hide_during_selection: config.floating_controls_hide_during_selection !== false,
       show_entity_icons: config.show_entity_icons !== false,
       // On/off toggle for the controlled lights, left of the sliders
       show_power_button: config.show_power_button !== false,
@@ -283,6 +1029,16 @@ class SpatialLightColorCard extends HTMLElement {
       // page and pinch zooms; rubber-band selection needs a deliberate
       // horizontal-ish drag. Set false to restore gesture-exclusive canvas.
       canvas_touch_scroll: config.canvas_touch_scroll !== false,
+      selection_shape: ['lasso','hold_lasso'].includes(config.selection_shape) ? config.selection_shape : 'rectangle',
+      show_multi_select: config.show_multi_select === true,
+      relative_brightness: config.relative_brightness === true,
+      show_save_scene: config.show_save_scene !== false,
+      script_buttons: this._normalizeSelectionScripts(config.script_buttons),
+      tap_room_to_select: config.tap_room_to_select === true,
+      auto_room_detection: config.auto_room_detection === true,
+      floating_controls_auto_place: config.floating_controls_auto_place === true,
+      selection_zones: SpatialLightColorCard.normalizeSelectionZones(config.selection_zones),
+      group_selection_exclusions: Array.isArray(config.group_selection_exclusions) ? config.group_selection_exclusions.filter(id => typeof id === 'string') : [],
       // 'auto' (default): follow the dashboard's Home Assistant theme —
       // including light themes and translucent/glass card backgrounds.
       // 'dark': the card's original fixed dark palette. 'light': a fixed
@@ -293,6 +1049,12 @@ class SpatialLightColorCard extends HTMLElement {
       temperature_min: Number.isFinite(tempMin) ? tempMin : null,
       temperature_max: Number.isFinite(tempMax) ? tempMax : null,
       background_image: backgroundImage,
+      floorplan_geometry: SpatialLightColorCard.normalizeImportedPlan(config.floorplan_geometry),
+      dynamic_doors: config.dynamic_doors === true,
+      glow_renderer: config.glow_renderer === 'shared' ? 'shared' : 'individual',
+      shared_field_resolution: Number.isFinite(Number(config.shared_field_resolution))?Math.max(96,Math.min(640,Math.round(Number(config.shared_field_resolution)))):192,
+      shared_field_adaptive: config.shared_field_adaptive !== false,
+      shared_field_backend: ['auto','cpu','worker','webgl'].includes(config.shared_field_backend)?config.shared_field_backend:'cpu',
 
       // Light size customization
       light_size: normalizedLightSize,
@@ -329,6 +1091,11 @@ class SpatialLightColorCard extends HTMLElement {
         ? config.color_presets.filter(c => typeof c === 'string' && c.trim()).map(c => c.trim())
         : [],
       show_live_colors: config.show_live_colors === true,
+      group_presets: this._normalizeGroupPresets(config.group_presets, config.entities),
+      show_matching_scenes: config.show_matching_scenes === true || (config.show_matching_scenes == null && config.show_save_scene === true),
+      shuffle_colors: config.shuffle_colors !== false,
+      scene_members: this._normalizeSceneMembers(config.scene_members),
+      scene_previews: SpatialLightColorCard.normalizeScenePreviews(config.scene_previews),
 
       // Effect presets (array of {effect, icon?} shown as icon circles next to color presets)
       effect_presets: Array.isArray(config.effect_presets)
@@ -365,6 +1132,9 @@ class SpatialLightColorCard extends HTMLElement {
     };
 
     // Bump wall config version to invalidate per-entity wall mask caches
+    this._disposeSharedBackend();this._sharedWorkerFailed=false;this._sharedGPUFailed=false;
+    this._dynamicDoorKey=null;this._dynamicPlan=null;this._dynamicGlowWalls=null;
+    this._sharedFieldMasks?.clear();this._sharedFieldBuffers=null;this._sharedFieldLastKey=null;
     this._wallConfigVersion = (this._wallConfigVersion || 0) + 1;
     this._wallMaskPerEntity = {};
     if (this._wallMaskCache) this._wallMaskCache.clear();
@@ -380,6 +1150,8 @@ class SpatialLightColorCard extends HTMLElement {
 
     // Clear caches on config change
     this._canvasElementCache = null;
+    this._sceneCatalog=null;
+    this._scenePreviewLastScan=0;
     this._customMaskCache = null;
     this._wallMaskCache = null;
     this._alSwitchCache = null;
@@ -448,6 +1220,20 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** Normalize a single glow config object, filling in defaults. */
+
+  static normalizeGlowSize(value,fallback) {
+    if(typeof value==='string'&&/^\s*\d+(?:\.\d+)?%\s*$/.test(value)){
+      const p=parseFloat(value);return p>0&&p<=500?p+'%':fallback;
+    }
+    const n=Number(value);return Number.isFinite(n)&&n>0?n:fallback;
+  }
+
+  static resolveGlowSize(value,canvasWidth,fallback) {
+    return typeof value==='string'&&value.endsWith('%')
+      ? Math.max(1,parseFloat(value)*canvasWidth/100)
+      : Number.isFinite(value)&&value>0?value:fallback;
+  }
+
   _normalizeGlowConfig(obj) {
     const defaults = {
       enabled: false,
@@ -473,8 +1259,8 @@ class SpatialLightColorCard extends HTMLElement {
       enabled: obj.enabled === true,
       shape: SpatialLightColorCard.GLOW_SHAPES.includes(obj.shape) ? obj.shape : defaults.shape,
       direction: Number.isFinite(Number(obj.direction)) ? Number(obj.direction) : defaults.direction,
-      length: Number.isFinite(Number(obj.length)) && Number(obj.length) > 0 ? Number(obj.length) : defaults.length,
-      width: Number.isFinite(Number(obj.width)) && Number(obj.width) > 0 ? Number(obj.width) : defaults.width,
+      length: SpatialLightColorCard.normalizeGlowSize(obj.length,defaults.length),
+      width: SpatialLightColorCard.normalizeGlowSize(obj.width,defaults.width),
       intensity: Number.isFinite(Number(obj.intensity)) ? Math.max(0, Math.min(1, Number(obj.intensity))) : defaults.intensity,
       blur: Number.isFinite(Number(obj.blur)) && Number(obj.blur) >= 0 ? Number(obj.blur) : defaults.blur,
       offset_x: Number.isFinite(Number(obj.offset_x)) ? Number(obj.offset_x) : defaults.offset_x,
@@ -892,8 +1678,7 @@ class SpatialLightColorCard extends HTMLElement {
       const o = {};
       if (val.enabled != null) o.enabled = val.enabled === true;
       if (val.direction != null && Number.isFinite(Number(val.direction))) o.direction = Number(val.direction);
-      if (val.length != null && Number.isFinite(Number(val.length)) && Number(val.length) > 0) o.length = Number(val.length);
-      if (val.width != null && Number.isFinite(Number(val.width)) && Number(val.width) > 0) o.width = Number(val.width);
+      for(const k of ['length','width'])if(val[k]!=null){const n=SpatialLightColorCard.normalizeGlowSize(val[k],null);if(n!==null)o[k]=n;}
       if (val.intensity != null && Number.isFinite(Number(val.intensity))) o.intensity = Math.max(0, Math.min(1, Number(val.intensity)));
       if (val.blur != null && Number.isFinite(Number(val.blur)) && Number(val.blur) >= 0) o.blur = Number(val.blur);
       if (val.offset_x != null && Number.isFinite(Number(val.offset_x))) o.offset_x = Number(val.offset_x);
@@ -978,11 +1763,12 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** Return the effective glow config for a specific entity (global merged with per-entity overrides). */
-  _getGlowConfig(entity_id) {
-    const base = this._config.glow;
-    const override = this._config.glow_overrides[entity_id];
-    if (!override) return base;
-    return { ...base, ...override };
+  _getGlowConfig(entity_id,canvasWidth) {
+    const base=this._config.glow,override=this._config.glow_overrides[entity_id];
+    const gc=override?{...base,...override}:base;
+    if(typeof gc.width!=='string'&&typeof gc.length!=='string')return gc;
+    const width=canvasWidth||this._els?.canvas?.clientWidth||500;
+    return {...gc,width:SpatialLightColorCard.resolveGlowSize(gc.width,width,60),length:SpatialLightColorCard.resolveGlowSize(gc.length,width,80)};
   }
 
   /** Parse a CSS color string to {r, g, b}. Returns null if unparseable. */
@@ -1278,6 +2064,7 @@ class SpatialLightColorCard extends HTMLElement {
       if (!url && !size && !position && !repeat && !blend && isNaN(opacity)) return null;
       const normalized = {};
       if (url) normalized.url = url;
+      if(value.auto_aspect===true)normalized.auto_aspect=true;
       if (size) normalized.size = size;
       if (position) normalized.position = position;
       if (repeat) normalized.repeat = repeat;
@@ -1288,6 +2075,21 @@ class SpatialLightColorCard extends HTMLElement {
     return null;
   }
 
+
+  _applyAutoImageAspect() {
+    const bg=this._config.background_image,canvas=this._els?.canvas;
+    const token=(this._autoAspectToken||0)+1;this._autoAspectToken=token;
+    if(!canvas||this._config.aspect_ratio||this._config.floorplan_geometry||!bg?.auto_aspect||!bg.url)return;
+    const img=new Image();
+    img.onload=()=>{
+      if(this._autoAspectToken!==token||canvas!==this._els.canvas||!img.naturalWidth||!img.naturalHeight)return;
+      canvas.style.aspectRatio=img.naturalWidth+' / '+img.naturalHeight;canvas.style.height='auto';
+      this._autoImageRatio={w:img.naturalWidth,h:img.naturalHeight};
+      this._updateAllGlows();this._positionFloatingControls();
+    };
+    img.src=bg.url;
+  }
+
   _canvasBackgroundStyle() {
     const bg = this._config.background_image;
     if (!bg) return '';
@@ -1296,7 +2098,8 @@ class SpatialLightColorCard extends HTMLElement {
       const escaped = String(bg.url).replace(/"/g, '%22').replace(/'/g, "\\'");
       vars.push(`--canvas-background-image:url('${escaped}')`);
     }
-    if (bg.size) vars.push(`--canvas-background-size:${bg.size}`);
+    if (bg.auto_aspect && !this._config.aspect_ratio) vars.push('--canvas-background-size:contain');
+    else if (bg.size) vars.push(`--canvas-background-size:${bg.size}`);
     if (bg.position) vars.push(`--canvas-background-position:${bg.position}`);
     if (bg.repeat) vars.push(`--canvas-background-repeat:${bg.repeat}`);
     if (bg.blend_mode) vars.push(`--canvas-background-blend-mode:${bg.blend_mode}`);
@@ -1307,36 +2110,54 @@ class SpatialLightColorCard extends HTMLElement {
   set hass(hass) {
     const prev = this._hass;
     this._hass = hass;
+    if(this._floorplanSource)this._watchFloorplanSource();
     if (!prev) {
       this._renderAll();
       this._initZigbeeGroupTracking();
       return;
     }
-    this._trackExternalChanges(prev, hass);
-    // H3: HA fires `set hass` whenever ANY entity in the system changes. Skip
-    // the full updateLights pipeline if no entity this card cares about
-    // actually changed state. State objects are immutable per HA conventions
-    // so `===` is sufficient to detect changes.
-    if (this._isRelevantHassChange(prev, hass)) {
-      this.updateLights();
-    } else {
-      // Even when no controlled entity changed, keep ha-icon refreshing —
-      // icons load lazily from the MDI iconset on initial page open, and
-      // pre-diff the constant traffic of state events kept retrying
-      // `_refreshEntityIcons` until they all rendered. The retry timer also
-      // does this but with 250ms / 500ms / 750ms backoff that's noticeable
-      // on slow loads. This call is idempotent and cheap (no DOM thrash if
-      // every icon is already correct).
-      this._refreshEntityIcons();
-    }
+    // History and service targeting always see each state transition
+    // immediately. Only the visual work is coalesced to an animation frame.
+    this._trackExternalChanges(prev,hass);
+    const relevant=this._isRelevantHassChange(prev,hass);
+    this._queueHassVisualUpdate(relevant);
+  }
+
+  _queueHassVisualUpdate(relevant) {
+    this._hassVisualDirty=!!(this._hassVisualDirty||relevant);
+    if(this._hassVisualRaf!=null)return;
+    this._hassVisualRaf=requestAnimationFrame(()=>{
+      this._hassVisualRaf=null;
+      const dirty=this._hassVisualDirty;this._hassVisualDirty=false;
+      if(!this.isConnected)return;
+      if(dirty)this.updateLights(true);
+      else {
+        this._refreshEntityIcons();
+        if((this._config.show_matching_scenes||this._config.show_save_scene)&&this._selectedLights.size)this._refreshGroupPresets();
+      }
+    });
+  }
+
+  _cancelHassVisualUpdate() {
+    if(this._hassVisualRaf!=null)cancelAnimationFrame(this._hassVisualRaf);
+    this._hassVisualRaf=null;this._hassVisualDirty=false;
   }
 
   _isRelevantHassChange(prev, next) {
     if (!prev || !next || !prev.states || !next.states) return true;
+    if(this._config.dynamic_doors&&(this._config.floorplan_geometry?.openings||[]).some(o=>o.entity&&prev.states[o.entity]!==next.states[o.entity]))return true;
     const ents = this._config.entities || [];
     for (let i = 0; i < ents.length; i++) {
       if (prev.states[ents[i]] !== next.states[ents[i]]) return true;
     }
+    // Group member state can affect protected dispatch, scene membership and
+    // relative brightness even if that fixture has no separate canvas icon.
+    const watched=new Set(this._config.default_entity?[this._config.default_entity]:[]);
+    for(const id of this._selectedLights||[])watched.add(id);
+    for(const id of [...watched]){
+      for(const child of this._expandGroupMembers(id))watched.add(child);
+    }
+    for(const id of watched)if(prev.states[id]!==next.states[id])return true;
     const ces = this._config.canvas_elements || [];
     for (let i = 0; i < ces.length; i++) {
       const ce = ces[i];
@@ -1485,6 +2306,9 @@ class SpatialLightColorCard extends HTMLElement {
     // For each visible label, pick the best position
     // First pass: collect all visible labels that need positioning
     const visibleLabels = lightInfos.filter(l => l.isVisible && l.labelEl);
+    const layoutKey=JSON.stringify([canvasRect.width,canvasRect.height,lightInfos.map(l=>[l.entityId,l.cx,l.cy,l.r,l.isVisible&&l.labelEl?l.labelEl.textContent:null])]);
+    if(this._labelLayoutKey===layoutKey)return;
+    this._labelLayoutKey=layoutKey;
 
     // Only reset data-pos and offset for labels we're about to reposition.
     // Non-visible labels keep their current position so they don't jump during fade-out.
@@ -1776,6 +2600,8 @@ class SpatialLightColorCard extends HTMLElement {
     // nothing changes anyway.
     if (!this._isEntityAvailable(entity)) return;
 
+    const safe=this._safeSelectionOperands([entity]);
+    if(safe.length!==1||safe[0]!==entity){if(safe.length)this._toggleSelection(safe);else this._announce('Group excluded or its membership cannot be verified');return;}
     const friendly = stateObj.attributes?.friendly_name || entity;
     this._captureUndo('toggle', [entity]);
     if (domain === 'scene') {
@@ -1855,8 +2681,7 @@ class SpatialLightColorCard extends HTMLElement {
     // the light is shown "via group" or was also selected explicitly (e.g. a
     // marquee caught the group and its members) — otherwise the group would
     // keep covering it and the tap would appear to do nothing.
-    const coveringGroup = this._config.highlight_group_members
-      && [...next].some(id => id !== entity && this._expandGroupMembers(id).has(entity));
+    const coveringGroup = [...next].some(id => id !== entity && this._expandGroupMembers(id).has(entity));
     if (next.has(entity) && !coveringGroup) { next.delete(entity); return next; }
     if (coveringGroup) {
       const onCanvas = new Set(this._config.entities || []);
@@ -1888,7 +2713,7 @@ class SpatialLightColorCard extends HTMLElement {
   // they have no off-state. Unavailable entities are skipped.
   _toggleSelection(entities) {
     if (!this._hass || !Array.isArray(entities) || entities.length === 0) return;
-    const candidates = entities.filter(id => {
+    const candidates = this._safeSelectionOperands(entities).filter(id => {
       const [d] = id.split('.');
       if (d === 'binary_sensor') return false;
       return this._isEntityAvailable(id);
@@ -2540,7 +3365,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _historyStepTitle(step, verb) {
     if (!step) return verb === 'Undo' ? 'Nothing to undo' : 'Nothing to redo';
-    const kinds = { toggle: 'on/off', color: 'colour', brightness: 'brightness', temperature: 'colour temperature', effect: 'effect', adaptive: 'adaptive lighting', element: 'action', external: 'external change' };
+    const kinds = { toggle: 'on/off', color: 'colour', brightness: 'brightness', temperature: 'colour temperature', effect: 'effect', adaptive: 'adaptive lighting', element: 'action', external: 'external change', scene: 'scene', shuffle: 'colour shuffle', palette: 'colour palette', combination: 'combination' };
     const what = kinds[step.kind] || 'change';
     const count = Object.keys(step.before).filter(id => !step.before[id].group).length;
     const shortcut = verb === 'Undo' ? 'Ctrl+Z' : 'Ctrl+Y';
@@ -2619,13 +3444,13 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._selectedLights.size > 0) {
       // A member that is also covered by a selected group is served by the
       // group's call — drop it so it is not applied twice.
-      const sel = [...this._selectedLights];
+      const sel = this._safeSelectionOperands([...this._selectedLights]);
       const covered = new Set();
       for (const id of sel) this._expandGroupMembers(id).forEach(m => covered.add(m));
       return sel.filter(id => !covered.has(id));
     }
     if (this._config.default_entity) {
-      return [this._config.default_entity];
+      return this._safeSelectionOperands([this._config.default_entity]);
     }
     return [];
   }
@@ -2970,6 +3795,7 @@ class SpatialLightColorCard extends HTMLElement {
         this._rerenderLightIconsOnly();
         this.updateLights();
       }
+      if (this._config.show_matching_scenes || this._config.shuffle_colors) this._refreshGroupPresets();
     } finally {
       this._zigbeeGroupsLoading = false;
     }
@@ -3009,7 +3835,9 @@ class SpatialLightColorCard extends HTMLElement {
 
     const range = this._resolveTemperatureRange(controlled);
 
-    const avgBrightness = bCnt ? Math.round(bTot / bCnt) : 128;
+    const rel=this._config.relative_brightness?this._relativeBrightnessTargets(controlled):[];
+    const active=rel.filter(id=>this._hass?.states?.[id]?.state==='on').map(id=>this._hass.states[id].attributes?.brightness).filter(Number.isFinite);
+    const avgBrightness = rel.length?(active.length?Math.max(...active):0):(bCnt ? Math.round(bTot / bCnt) : 128);
     const avgTemperatureRaw = tCnt ? Math.round(tTot / tCnt) : Math.round((range.min + range.max) / 2);
     const avgTemperature = this._clampTemperature(avgTemperatureRaw, range);
 
@@ -3026,6 +3854,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   /** ---------- Rendering ---------- */
   _renderAll() {
+    this._closeSceneDialog();
     // Releases any in-flight pointer capture, drag/long-press timers, and
     // commits any pending slider value before the shadow DOM is rebuilt
     // (otherwise the gesture's listeners are attached to elements we're about
@@ -3038,6 +3867,10 @@ class SpatialLightColorCard extends HTMLElement {
     // `drawColorWheel` would short-circuit and leave the new canvas empty.
     this._colorWheelLastSize = null;
     this._colorWheelZeroRetries = 0;
+    this._labelLayoutKey=null;
+    this._disposeSharedBackend();
+    this._syncDynamicDoors(false);
+    this._sharedFieldLastKey=null;
 
     const controlContext = this._getControlContext();
     const avgState = controlContext.avgState;
@@ -3051,10 +3884,13 @@ class SpatialLightColorCard extends HTMLElement {
       </style>
       <ha-card>
         ${showHeader ? this._renderHeader() : ''}
+        ${this._floorplanSource?'<div class="floorplan-source-status" id="floorplanSourceStatus" role="status"><span></span><button type="button">Refresh</button></div>':''}
         <div class="canvas-wrapper">
           <div class="canvas${(this._config.canvas_touch_scroll && this._lockPositions && !this._editPositionsMode) ? ' touch-scroll' : ''}" id="canvas" role="application" aria-label="Spatial light control area" style="${this._canvasBackgroundStyle()}">
-            <div class="grid"></div>
+            ${this._config.floorplan_geometry ? this._renderImportedPlan() : '<div class="grid"></div>'}
+            ${this._config.glow_renderer==='shared'?'<canvas class="shared-light-field" aria-hidden="true"></canvas>':''}
             ${this._config.entities.length === 0 ? this._renderEmptyState() : this._renderLightsHTML()}
+            ${this._config.show_multi_select?'<button class="multi-select-toggle" id="multiSelectToggle" type="button" aria-pressed="'+!!this._multiSelect+'" title="Tap lights to add or remove them from the selection" aria-label="Multi-select lights"><ha-icon icon="mdi:checkbox-multiple-marked-outline"></ha-icon><span>Multi-select</span></button>':''}
             ${this._renderCanvasElementsHTML()}
             ${controlsPosition === 'floating' ? this._renderControlsFloating(showControls, controlContext) : ''}
           </div>
@@ -3068,6 +3904,7 @@ class SpatialLightColorCard extends HTMLElement {
 
     // Cache refs once
     this._els.canvas = this.shadowRoot.getElementById('canvas');
+    this._applyAutoImageAspect();
     this._els.controlsFloating = this.shadowRoot.getElementById('controlsFloating');
     this._els.controlsBelow = this.shadowRoot.getElementById('controlsBelow');
     this._els.powerToggle = this.shadowRoot.getElementById('powerToggle');
@@ -3121,6 +3958,7 @@ class SpatialLightColorCard extends HTMLElement {
     }
     if (this._els.canvas && typeof window !== 'undefined' && 'ResizeObserver' in window) {
       this._canvasObserver = new ResizeObserver(() => {
+        this._repositionLabels();
         // Leading + trailing debounce. The leading call keeps the initial
         // layout flush instant (this observer is what renders walls on first
         // paint); during a continuous window resize the per-frame size
@@ -3143,6 +3981,16 @@ class SpatialLightColorCard extends HTMLElement {
     }
 
     this._attachEventListeners();
+    const multi=this.shadowRoot.getElementById('multiSelectToggle');
+    if(multi){
+      multi.addEventListener('pointerdown',e=>e.stopPropagation());
+      multi.addEventListener('click',e=>{e.stopPropagation();this._multiSelect=!this._multiSelect;this._lastTap=null;multi.setAttribute('aria-pressed',String(this._multiSelect));this._announce(this._multiSelect?'Multi-select enabled. Tap lights to add or remove.':'Multi-select disabled');});
+    }
+    this._attachFloatingControls();
+    if(this._floorplanSource){
+      this.shadowRoot.getElementById('floorplanSourceStatus')?.querySelector('button')?.addEventListener('click',()=>this._reloadFloorplanSource());
+      this._updateFloorplanSourceStatus();
+    }
     if ((showControls || this._config.always_show_controls) && this._els.colorWheel) {
       const raf = typeof requestAnimationFrame === 'function'
         ? requestAnimationFrame
@@ -3250,6 +4098,19 @@ class SpatialLightColorCard extends HTMLElement {
         opacity: var(--canvas-background-opacity, 1);
         pointer-events: none; z-index: 0;
       }
+      .floorplan-source-status { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 12px; font-size:12px; color:var(--text-secondary); }
+      .floorplan-source-status button { font:inherit; color:var(--accent-primary); background:transparent; border:0; cursor:pointer; padding:6px; }
+      .floorplan-source-status button:disabled { opacity:.5; cursor:default; }
+      .floorplan-source-status[hidden] { display:none; }
+      .shared-light-field { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; }
+      .shared-light-field[hidden] { display:none; }
+      .multi-select-toggle { position:absolute; right:8px; top:8px; z-index:48; border:1px solid var(--border-medium); border-radius:999px; padding:6px 9px; min-height:36px; display:flex; align-items:center; gap:4px; background:var(--surface-elevated); color:var(--text-secondary); font:inherit; font-size:11px; cursor:pointer; }
+      .multi-select-toggle[aria-pressed="true"] { color:var(--accent-primary); border-color:var(--accent-primary); }
+      .multi-select-toggle ha-icon { --mdc-icon-size:18px; }
+      .canvas.selecting .multi-select-toggle { visibility:hidden; }
+      .canvas:has(.shared-light-field) .light[data-entity^="light."] .light-glow { display:none; }
+      .imported-floorplan { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; overflow:hidden; font-family:inherit; }
+      .imported-floorplan * { pointer-events:none; }
       .grid {
         position: absolute; inset: 0;
         background-image: radial-gradient(circle, var(--grid-dots) 1px, transparent 1px);
@@ -3570,6 +4431,8 @@ class SpatialLightColorCard extends HTMLElement {
         border-radius: 8px; pointer-events: none; backdrop-filter: blur(2px);
       }
 
+      .selection-box.lasso-selection { border:0; background:none; backdrop-filter:none; border-radius:0; }
+      .lasso-selection svg { display:block; pointer-events:none; overflow:hidden; }
       /* ---------- Canvas elements (links, sensors, templates) ---------- */
       .canvas-element {
         position: absolute;
@@ -3719,6 +4582,12 @@ class SpatialLightColorCard extends HTMLElement {
         z-index: 50;
       }
       .controls-floating.visible { opacity: 1; pointer-events: auto; }
+      .controls-floating.selection-in-progress { visibility:hidden; opacity:0; pointer-events:none; transition:none; }
+      .controls-floating.draggable { padding-top:26px; max-width:100%; max-height:100%; overflow:auto; }
+      .controls-floating.floating-moved { right:auto; bottom:auto; transform:none; max-width:100%; max-height:100%; overflow:auto; }
+      .floating-drag-handle { position:absolute; top:0; left:50%; transform:translateX(-50%); width:64px; height:24px; display:flex; align-items:center; justify-content:center; color:var(--text-secondary); background:transparent; border:0; cursor:grab; touch-action:none; padding:0; }
+      .floating-drag-handle:active { cursor:grabbing; }
+      .floating-drag-handle:focus-visible { outline:2px solid var(--accent-primary); border-radius:6px; }
 
       .controls-below {
         padding: 20px; border-top: 1px solid var(--border-subtle); background: var(--controls-below-bg, var(--surface-secondary));
@@ -3759,6 +4628,60 @@ class SpatialLightColorCard extends HTMLElement {
         display: flex; align-items: center; gap: 6px; min-width: 0;
       }
       .preset-bank { display: contents; }
+      .group-preset-area { grid-column:1/-1; grid-row:3; order:4; flex:1 1 100%; min-width:0; width:100%; contain:inline-size; display:flex; flex-direction:column; gap:8px; border-top:1px solid var(--border-subtle); padding-top:9px; }
+      @media (max-width:768px) { .controls-below.mobile-centered .group-preset-area { grid-row:auto; } }
+      .group-preset-area[hidden],.group-preset-area [hidden] { display:none!important; }
+      .scene-strip-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:2px 10px; }
+      .scene-strip-title { color:var(--text-primary); font-size:13px; font-weight:600; letter-spacing:-.01em; }
+      .scene-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:5px; margin-left:auto; }
+      .scene-tool,.group-preset-button { display:inline-flex; flex-direction:row; align-items:center; justify-content:center; gap:5px; padding:5px 9px; min-height:36px; max-width:100%; font:inherit; font-size:12px; font-weight:500; color:var(--text-primary); background:transparent; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer; overflow-wrap:anywhere; transition:background var(--transition-fast),border-color var(--transition-fast); }
+      .scene-tool-save { background:var(--surface-tertiary); border-color:var(--border-medium); }
+      .scene-tool svg { width:17px; height:17px; flex-shrink:0; }
+      .scene-rail { display:flex; align-items:stretch; gap:8px; overflow-x:auto; overflow-y:hidden; min-width:0; width:100%; padding:2px 2px 6px; scroll-snap-type:x proximity; scrollbar-width:thin; overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
+      .scene-tile { position:relative; display:flex; flex-direction:column; align-items:stretch; text-align:left; gap:3px; flex:0 0 124px; width:124px; min-width:0; padding:5px 5px 7px; scroll-snap-align:start; font:inherit; color:var(--text-primary); background:var(--surface-tertiary); border:1px solid var(--border-subtle); border-radius:10px; cursor:pointer; transition:background var(--transition-fast),border-color var(--transition-fast); }
+      .scene-tile-art { display:block; position:relative; width:100%; min-width:0; }
+      .scene-swatch { position:relative; display:flex; align-items:stretch; height:36px; width:100%; border-radius:6px; overflow:hidden; background:var(--surface-primary); box-shadow:inset 0 0 0 1px var(--border-subtle); }
+      .scene-band { display:block; min-width:3px; height:100%; }
+      .scene-band-off { background:repeating-linear-gradient(135deg,#30343c 0px,#30343c 5px,#24272e 5px,#24272e 10px); }
+      .scene-band-unknown { background:repeating-linear-gradient(135deg,var(--surface-elevated) 0px,var(--surface-elevated) 5px,var(--surface-secondary) 5px,var(--surface-secondary) 10px); }
+      .scene-off-label { position:absolute; inset:0; display:grid; place-items:center; font-size:11px; color:#e6e6e6; }
+      .scene-swatch-unavailable { align-items:center; justify-content:center; gap:5px; font-size:10px; color:var(--text-secondary); background:var(--surface-secondary); }
+      .scene-swatch-unavailable svg { width:18px; height:18px; flex-shrink:0; }
+      .scene-tile-name { display:block; padding:1px 3px 0; font-size:12px; font-weight:600; line-height:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .scene-tile-detail { display:block; padding:0 3px; color:var(--text-secondary); font-size:10px; line-height:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .scene-feedback { position:absolute; top:4px; right:4px; width:18px; height:18px; border-radius:50%; display:grid; place-items:center; background:#15261f; color:#dcfce7; font-size:13px; font-weight:700; box-shadow:0 0 0 1px #ffffff50; }
+      .scene-spinner { border:2px solid #ffffff55; border-top-color:white; animation:scene-spin .7s linear infinite; }
+      @keyframes scene-spin { to{ transform:rotate(360deg); } }
+      .scene-scripts { display:flex; flex-wrap:wrap; gap:6px; }
+      .scene-tool:disabled,.group-preset-button:disabled,.scene-tile:disabled { opacity:.45; cursor:not-allowed; }
+      .scene-tile[aria-busy="true"] { cursor:progress; }
+      .scene-tile:not(:disabled):hover,.scene-tool:not(:disabled):hover,.group-preset-button:not(:disabled):hover { background:var(--surface-elevated); border-color:var(--border-medium); }
+      .scene-tile:focus-visible,.scene-tool:focus-visible,.group-preset-button:focus-visible,.scene-rail:focus-visible { outline:2px solid var(--accent-primary); outline-offset:1px; }
+      .scene-tile:not(:disabled):active,.scene-tool:not(:disabled):active { border-color:var(--accent-primary); }
+      .controls-floating { max-width:calc(100% - 16px); max-height:calc(100% - 12px); overflow:auto; }
+      .controls-floating .slider-group { min-width:min(240px,100%); }
+      @media (pointer:coarse) { .scene-tool,.group-preset-button { min-height:44px; } }
+      @media (prefers-reduced-motion:reduce) { .scene-spinner { animation:none; } }
+      .scene-modal { box-sizing:border-box; margin:auto; width:min(420px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; padding:20px; color:var(--text-primary); background:var(--surface-primary); border:1px solid var(--border-medium); border-radius:16px; box-shadow:0 20px 60px #0005; font:inherit; }
+      .scene-modal::backdrop { background:rgba(0,0,0,.52); }
+      .scene-modal-form { display:flex; flex-direction:column; gap:12px; margin:0; }
+      .scene-modal-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+      .scene-modal-heading h3 { margin:0; font-size:19px; line-height:1.35; font-weight:650; }
+      .scene-modal .scene-swatch { height:56px; border-radius:10px; }
+      .scene-modal p { margin:0; font-size:13px; line-height:1.55; color:var(--text-secondary); }
+      .scene-modal label { font-size:12px; font-weight:600; }
+      .scene-modal input { width:100%; box-sizing:border-box; min-height:44px; border:1px solid var(--border-medium); border-radius:8px; background:var(--surface-secondary); color:inherit; padding:10px 12px; font:inherit; }
+      .scene-modal input:focus-visible { outline:2px solid var(--accent-primary); outline-offset:1px; }
+      .scene-modal-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:4px; }
+      .scene-modal-actions button,.scene-modal-close { color:inherit; background:var(--surface-tertiary); border:1px solid var(--border-medium); border-radius:9px; min-height:44px; padding:8px 14px; font:inherit; cursor:pointer; }
+      .scene-modal-close { width:36px; min-height:36px; padding:0; font-size:22px; background:transparent; border:0; }
+      .scene-modal-actions .scene-primary { background:var(--accent-primary); color:var(--surface-primary); border-color:transparent; font-weight:600; }
+      .scene-modal-actions button:disabled { opacity:.45; cursor:not-allowed; }
+      .palette-modal { width:min(500px,calc(100vw - 32px)); }
+      .palette-gallery { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+      .palette-gallery .palette-tile { width:100%; min-width:0; padding:7px 7px 10px; border-radius:12px; }
+      .palette-gallery .scene-swatch { height:48px; border-radius:8px; }
+      .palette-gallery .scene-tile-name { font-size:13px; line-height:18px; padding-top:5px; }
       .presets-area {
         display: flex; flex-wrap: wrap; gap: 0; align-items: center; min-width: 0;
         margin-left: -4px; /* Align visual preset circles with slider left edge */
@@ -4558,6 +5481,162 @@ class SpatialLightColorCard extends HTMLElement {
     return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+
+  static clampFloatingPosition(x,y,cw,ch,pw,ph) {
+    return {x:Math.max(0,Math.min(Math.max(0,cw-pw),x)),y:Math.max(0,Math.min(Math.max(0,ch-ph),y))};
+  }
+
+  _syncFloatingControls() {
+    const panel=this._els?.controlsFloating;
+    this._els?.canvas?.classList.toggle('selecting',this._floatingSelectionPointer!=null||this._selectionPointerId!=null);
+    const multi=this.shadowRoot?.getElementById('multiSelectToggle');if(multi)multi.setAttribute('aria-pressed',String(!!this._multiSelect));
+    if(!panel)return;
+    const wanted=!!(this._config.always_show_controls||this._selectedLights.size||this._config.default_entity);
+    const selecting=this._config.floating_controls_hide_during_selection&&this._floatingSelectionPointer!=null;
+    panel.classList.toggle('selection-in-progress',!!selecting);
+    panel.classList.toggle('visible',wanted&&!selecting);
+    panel.inert=!wanted||!!selecting;
+    if(wanted&&!selecting)this._positionFloatingControls();
+  }
+
+
+  static chooseFloatingPosition(cw,ch,pw,ph,points,prior=null) {
+    const maxX=Math.max(0,cw-pw),maxY=Math.max(0,ch-ph),margin=8;
+    const clamp=(v,max)=>Math.max(0,Math.min(max,v));
+    const selected=points.filter(p=>p.selected);
+    const center=selected.length?{x:selected.reduce((a,p)=>a+p.x,0)/selected.length,y:selected.reduce((a,p)=>a+p.y,0)/selected.length}:{x:cw/2,y:ch/2};
+    const xs=new Set([0,maxX,clamp(margin,maxX),clamp(maxX-margin,maxX),maxX/2,clamp(center.x-pw/2,maxX)]);
+    const ys=new Set([0,maxY,clamp(margin,maxY),clamp(maxY-margin,maxY),maxY/2,clamp(center.y-ph/2,maxY)]);
+    for(const p of points){const r=p.r||18;xs.add(clamp(p.x-r-pw-margin,maxX));xs.add(clamp(p.x+r+margin,maxX));ys.add(clamp(p.y-r-ph-margin,maxY));ys.add(clamp(p.y+r+margin,maxY));}
+    // Bound work for installations with hundreds of lights.
+    const sample=set=>{const a=[...set].sort((a,b)=>a-b);return a.length<=24?a:Array.from({length:24},(_,i)=>a[Math.round(i*(a.length-1)/23)]);};
+    let best=null;
+    for(const x of sample(xs))for(const y of sample(ys)){
+      let cover=0;
+      for(const p of points){
+        const r=p.r||18,dx=Math.max(x-p.x,0,p.x-x-pw),dy=Math.max(y-p.y,0,p.y-y-ph);
+        if(dx*dx+dy*dy<r*r)cover+=p.selected?5:1;
+      }
+      const dist=Math.hypot(center.x-Math.max(x,Math.min(x+pw,center.x)),center.y-Math.max(y,Math.min(y+ph,center.y)));
+      const drift=prior?Math.hypot(x-prior.x,y-prior.y):0;
+      const score=cover*1000+dist/Math.max(cw,ch)*25+drift/Math.max(cw,ch)*2+(maxY-y)*.0001;
+      if(!best||score<best.score)best={x,y,score,cover};
+    }
+    return best||{x:0,y:0,score:0,cover:0};
+  }
+
+  _floatingSelectionKey() {
+    return JSON.stringify([...this._selectedLights].sort());
+  }
+
+  _positionFloatingControls() {
+    const panel=this._els?.controlsFloating,canvas=this._els?.canvas;
+    if(!panel||!canvas||this._floatingControlDrag||this._floatingPanelPointer!=null||
+      this._floatingSelectionPointer!=null||this._selectionPointerId!=null||this._activeSliderGesture||this._colorWheelGesture||!panel.classList.contains('visible'))return;
+    const cw=canvas.clientWidth,ch=canvas.clientHeight;
+    if(!cw||!ch)return;
+    const selectionKey=this._floatingSelectionKey();
+    let anchor=this._floatingControlAnchor;
+    if(this._config.floating_controls_auto_place&&anchor&&anchor.selectionKey!==selectionKey){this._floatingControlAnchor=null;anchor=null;}
+    if(anchor&&this._config.floating_controls_draggable){
+      panel.classList.add('floating-moved');
+      panel.style.width=Math.max(1,Math.min(anchor.width,cw))+'px';
+      const p=SpatialLightColorCard.clampFloatingPosition(anchor.x*cw,anchor.y*ch,cw,ch,panel.offsetWidth,panel.offsetHeight);
+      panel.style.left=p.x+'px';panel.style.top=p.y+'px';return;
+    }
+    if(!this._config.floating_controls_auto_place)return;
+    const pw=panel.offsetWidth,ph=panel.offsetHeight;
+    if(!pw||!ph)return;
+    const key=JSON.stringify([selectionKey,cw,ch,pw,ph,this._config.positions]);
+    if(this._autoFloatingKey===key&&panel.classList.contains('floating-moved'))return;
+    const rect=canvas.getBoundingClientRect(),scaleX=cw/Math.max(1,rect.width),scaleY=ch/Math.max(1,rect.height);
+    const points=[...this.shadowRoot.querySelectorAll('.light,.canvas-element,.multi-select-toggle')].map(el=>{
+      const r=el.getBoundingClientRect();return {x:(r.left+r.width/2-rect.left)*scaleX,y:(r.top+r.height/2-rect.top)*scaleY,r:Math.max(r.width*scaleX,r.height*scaleY)/2+6,selected:el.classList.contains('selected')||this._selectedLights.has(el.dataset.entity)};
+    });
+    const p=SpatialLightColorCard.chooseFloatingPosition(cw,ch,pw,ph,points,this._autoFloatingPosition);
+    this._autoFloatingKey=key;this._autoFloatingPosition=p;
+    panel.classList.add('floating-moved');panel.style.width=Math.max(1,Math.min(pw,cw))+'px';
+    panel.style.left=p.x+'px';panel.style.top=p.y+'px';
+  }
+
+  _moveFloatingControls(x,y) {
+    const panel=this._els.controlsFloating,canvas=this._els.canvas;
+    const cw=canvas.clientWidth,ch=canvas.clientHeight;
+    if(!cw||!ch)return;
+    if(!panel.classList.contains('floating-moved')){
+      const width=panel.offsetWidth;
+      panel.classList.add('floating-moved');panel.style.width=Math.max(1,Math.min(width,cw))+'px';
+    }
+    const p=SpatialLightColorCard.clampFloatingPosition(x,y,cw,ch,panel.offsetWidth,panel.offsetHeight);
+    panel.style.left=p.x+'px';panel.style.top=p.y+'px';
+    this._floatingControlAnchor={x:p.x/cw,y:p.y/ch,width:panel.offsetWidth,selectionKey:this._floatingSelectionKey()};
+  }
+
+  _resetFloatingControls() {
+    this._floatingControlAnchor=null;this._autoFloatingKey=null;
+    const panel=this._els?.controlsFloating;
+    if(!panel)return;
+    panel.classList.remove('floating-moved');
+    for(const k of ['left','top','width'])panel.style.removeProperty(k);
+    this._positionFloatingControls();
+  }
+
+  _attachFloatingControls() {
+    const panel=this._els?.controlsFloating,canvas=this._els?.canvas;
+    const handle=panel?.querySelector('.floating-drag-handle');
+    this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
+    if(!panel||!canvas)return;
+    panel.addEventListener('pointerdown',e=>{this._floatingPanelPointer=e.pointerId;},true);
+    const endPanel=e=>{if(this._floatingPanelPointer===e.pointerId)this._floatingPanelPointer=null;};
+    panel.addEventListener('pointerup',endPanel,true);panel.addEventListener('pointercancel',endPanel,true);panel.addEventListener('lostpointercapture',endPanel,true);
+    if(!handle){
+      if(this._config.floating_controls_auto_place&&typeof ResizeObserver!=='undefined'){
+        this._floatingControlObserver=new ResizeObserver(()=>this._positionFloatingControls());this._floatingControlObserver.observe(canvas);this._floatingControlObserver.observe(panel);
+      }
+      return;
+    }
+    const origin=()=>{
+      const p=panel.getBoundingClientRect(),c=canvas.getBoundingClientRect();
+      return {x:p.left-c.left,y:p.top-c.top};
+    };
+    handle.addEventListener('pointerdown',e=>{
+      if(e.button!==0||this._floatingControlDrag)return;
+      e.stopPropagation();e.preventDefault();
+      const p=origin();
+      this._floatingControlDrag={id:e.pointerId,x:e.clientX,y:e.clientY,left:p.x,top:p.y};
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener('pointermove',e=>{
+      const drag=this._floatingControlDrag;
+      if(!drag||drag.id!==e.pointerId)return;
+      e.stopPropagation();e.preventDefault();
+      const r=canvas.getBoundingClientRect();
+      const sx=canvas.clientWidth/Math.max(1,r.width),sy=canvas.clientHeight/Math.max(1,r.height);
+      this._moveFloatingControls(drag.left+(e.clientX-drag.x)*sx,drag.top+(e.clientY-drag.y)*sy);
+    });
+    const end=e=>{
+      if(this._floatingControlDrag?.id!==e.pointerId)return;
+      e.stopPropagation();this._floatingControlDrag=null;
+      try{handle.releasePointerCapture(e.pointerId)}catch(_){}
+      this._positionFloatingControls();
+    };
+    for(const event of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(event,end);
+    handle.addEventListener('dblclick',e=>{e.stopPropagation();this._resetFloatingControls();});
+    handle.addEventListener('keydown',e=>{
+      if(e.key==='Home'){e.preventDefault();e.stopPropagation();this._resetFloatingControls();return;}
+      const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+      if(!delta)return;
+      e.preventDefault();e.stopPropagation();
+      const p=origin(),step=e.shiftKey?40:10;
+      this._moveFloatingControls(p.x+delta[0]*step,p.y+delta[1]*step);
+    });
+    if(typeof ResizeObserver!=='undefined'){
+      this._floatingControlObserver=new ResizeObserver(()=>this._positionFloatingControls());
+      this._floatingControlObserver.observe(canvas);this._floatingControlObserver.observe(panel);
+    }
+    this._positionFloatingControls();
+  }
+
   _renderControlsFloating(visible, controlContext) {
     const { avgState, tempRange } = controlContext;
     const clampedTemp = this._clampTemperature(avgState.temperature, tempRange);
@@ -4568,7 +5647,8 @@ class SpatialLightColorCard extends HTMLElement {
     const brightnessColor = Array.isArray(avgState.color) ? `rgb(${avgState.color.join(',')})` : 'var(--accent-primary)';
     const presetsHtml = this._renderPresetsContent();
     return `
-      <div class="controls-floating ${visible ? 'visible' : ''}${this._config.undo ? ' has-history' : ''}" id="controlsFloating" role="region" aria-label="Light controls">
+      <div class="controls-floating ${visible ? 'visible' : ''}${this._config.undo ? ' has-history' : ''}${this._config.floating_controls_draggable?' draggable':''}" id="controlsFloating" role="region" aria-label="Light controls">
+        ${this._config.floating_controls_draggable?'<button type="button" class="floating-drag-handle" title="Drag to move; double-click or Home to reset" aria-label="Move light controls with arrow keys; Home resets"><svg width="24" height="8" viewBox="0 0 24 8" aria-hidden="true"><path d="M4 2H20M4 6H20" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>':''}
         <canvas id="colorWheelMini" class="color-wheel-mini" width="256" height="256" role="img" aria-label="Color picker"></canvas>
         <div class="slider-group">
           <div class="slider-row">
@@ -4585,6 +5665,7 @@ class SpatialLightColorCard extends HTMLElement {
           <div class="preset-separator power-separator" aria-hidden="true"></div>
           <div class="presets-area">${presetsHtml}</div>${this._renderHistoryButtons()}
         </div>
+        ${(this._config.group_presets.length || this._config.show_matching_scenes || this._config.shuffle_colors || this._config.show_save_scene || this._config.script_buttons.length) ? '<div class="group-preset-area" hidden></div>' : ''}
       </div>
     `;
   }
@@ -4617,6 +5698,7 @@ class SpatialLightColorCard extends HTMLElement {
           <div class="preset-separator power-separator" aria-hidden="true"></div>
           <div class="presets-area">${presetsHtml}</div>${this._renderHistoryButtons()}
         </div>
+        ${(this._config.group_presets.length || this._config.show_matching_scenes || this._config.shuffle_colors || this._config.show_save_scene || this._config.script_buttons.length) ? '<div class="group-preset-area" hidden></div>' : ''}
       </div>
     `;
   }
@@ -4724,6 +5806,7 @@ class SpatialLightColorCard extends HTMLElement {
       c.classList.toggle('no-brightness-support', !caps.brightness);
     });
     this._updatePowerToggle(context.controlled || []);
+    this._updateRelativeBrightnessHint(context.controlled||[]);
   }
 
   _updateSliderVisual(el) {
@@ -4934,8 +6017,20 @@ class SpatialLightColorCard extends HTMLElement {
       this._boundWindowBlur = () => this._cancelActiveInteractions();
       window.addEventListener('blur', this._boundWindowBlur);
     }
+    this._watchFloorplanSource();
+    if(this._hass&&this._els?.canvas)this._queueHassVisualUpdate(true);
   }
   disconnectedCallback() {
+    this._closeSceneDialog();
+    if(this._scenePreviewRaf!=null)cancelAnimationFrame(this._scenePreviewRaf);this._scenePreviewRaf=null;this._scenePreviewLastScan=0;
+    this._cancelHassVisualUpdate();
+    this._disposeSharedBackend();
+    this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
+    this._floatingSelectionPointer=null;this._floatingControlDrag=null;
+    if(this._sharedFieldRaf!=null){cancelAnimationFrame(this._sharedFieldRaf);this._sharedFieldRaf=null;}
+    this._sharedFieldMasks?.clear();
+    this._sharedFieldBuffers=null;this._sharedFieldLastKey=null;
+    this._stopFloorplanSourceWatch();
     if (this._boundKeyDown) {
       document.removeEventListener('keydown', this._boundKeyDown);
       this._boundKeyDown = null;
@@ -5198,6 +6293,21 @@ class SpatialLightColorCard extends HTMLElement {
     }
     // Preset click and highlight handlers (color + temperature)
     this._bindPresetHandlers();
+    const groupPresetArea = this.shadowRoot.querySelector('.group-preset-area');
+    if (groupPresetArea) {
+      groupPresetArea.addEventListener('pointerdown', e => e.stopPropagation());
+      groupPresetArea.addEventListener('click', e => {
+        const button = e.target.closest('button');
+        if (!button || button.disabled || button.getAttribute('aria-disabled')==='true') return;
+        e.stopPropagation();
+        if (button.dataset.groupPreset !== undefined) this._applySceneTile('preset:'+button.dataset.groupPreset,()=>this._applyGroupPreset(Number(button.dataset.groupPreset)));
+        else if (button.dataset.matchingScene) this._applySceneTile('scene:'+button.dataset.matchingScene,()=>this._activateMatchingScene(button.dataset.matchingScene));
+        else if (button.hasAttribute('data-shuffle-colors')) this._shuffleSelectedColors();
+        else if(button.hasAttribute('data-open-palettes'))this._openColorPalettes();
+        else if(button.hasAttribute('data-save-light-scene'))this._saveSelectionScene();
+        else if(button.dataset.selectionScript!==undefined)this._runSelectionScript(Number(button.dataset.selectionScript));
+      });
+    }
     if (this._els.brightnessSlider) {
       // Input/Change listeners kept for keyboard support but logic dominated by
       // pointer events. Change commits are debounced so a held arrow key doesn't
@@ -5319,7 +6429,8 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _commitSelection(newSelection) {
-    const updatedSelection = new Set(newSelection);
+    const updatedSelection = new Set(this._safeSelectionOperands([...newSelection]));
+    this._relativeBrightnessBasis=null;
     this._selectedLights.clear();
     updatedSelection.forEach(entity => this._selectedLights.add(entity));
     this.updateLights();
@@ -5338,6 +6449,7 @@ class SpatialLightColorCard extends HTMLElement {
     // the previous `shadowRoot.contains(active)` check missed elements inside
     // the shadow root because `document.activeElement` returns the host.
     const path = (typeof e.composedPath === 'function') ? e.composedPath() : [];
+    if(path.some(el=>el?.classList?.contains('scene-modal'))||this.shadowRoot?.querySelector('.scene-modal[open]'))return;
     const isOurCard = path.includes(this);
     // The real focused element is the event's deep target (composedPath()[0]).
     // document.activeElement only reports the shadow HOST, so inputs inside
@@ -5387,7 +6499,7 @@ class SpatialLightColorCard extends HTMLElement {
       // Only intercept Escape if there's something for us to close/clear,
       // otherwise let Escape behave normally for the rest of the dashboard.
       if (!cardEngaged && this._selectedLights.size === 0 && !this._yamlModalOpen && !this._moreInfoOpen) return;
-      this._selectedLights.clear();
+      this._selectedLights.clear();this._multiSelect=false;this._relativeBrightnessBasis=null;
       if (this._yamlModalOpen) this._yamlModalOpen = false;
       if (this._els.yamlModal) this._els.yamlModal.classList.remove('visible');
       if (this._moreInfoOpen) {
@@ -5406,9 +6518,7 @@ class SpatialLightColorCard extends HTMLElement {
     if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
       if (!cardEngaged) return;
       e.preventDefault();
-      this._selectedLights.clear();
-      this._config.entities.forEach(ent => this._selectedLights.add(ent));
-      this.updateLights();
+      this._commitSelection(this._config.entities.filter(ent=>this._isGroupSelectable(ent)));
       if (this._els.colorWheel) this._requestColorWheelDraw();
     }
 
@@ -5515,6 +6625,19 @@ class SpatialLightColorCard extends HTMLElement {
     // Right-click (2) and middle-click (1) should not start drags or long-press
     // timers — `_handleCanvasContextMenu` handles right-click separately.
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // A second finger must not turn an armed hold into another selection.
+    // Leave the multi-touch gesture to the browser.
+    if (this._config.selection_shape==='hold_lasso' && this._selectionStart &&
+        this._selectionPointerId!==e.pointerId) {
+      this._cancelActiveInteractions();
+      return;
+    }
+    if(this._floorplanSource&&(this._editPositionsMode||!this._lockPositions))return;
+    if(e.target.closest?.('.controls-floating'))return;
+    if((this._config.show_multi_select||this._els.controlsFloating&&this._config.floating_controls_hide_during_selection)&&
+      this._floatingSelectionPointer==null&&(e.target.id==='canvas'||e.target.classList.contains('grid')||e.target.closest?.('.light'))){
+      this._floatingSelectionPointer=e.pointerId;this._syncFloatingControls();
+    }
     try { e.target.setPointerCapture?.(e.pointerId); } catch (_) { /* pointer may already be gone */ }
 
     const targetLight = e.target.closest('.light');
@@ -5522,10 +6645,10 @@ class SpatialLightColorCard extends HTMLElement {
       const entity = targetLight.dataset.entity;
       const pointerType = e.pointerType || 'mouse';
       if (this._lockPositions && !this._editPositionsMode) {
-        const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+        const additive = e.shiftKey || e.ctrlKey || e.metaKey || !!(this._config.show_multi_select&&this._multiSelect);
         // Single-tap toggling per config; a modifier-click on a light still
         // adds it to the selection so desktop keeps a click-based path.
-        const toggleOnSingleTap = this._togglesOnSingleTap(entity) && !(additive && entity.startsWith('light.'));
+        const toggleOnSingleTap = this._togglesOnSingleTap(entity) && !this._multiSelect && !(additive && entity.startsWith('light.'));
         if (this._longPressTimer) {
           clearTimeout(this._longPressTimer);
           this._longPressTimer = null;
@@ -5686,38 +6809,44 @@ class SpatialLightColorCard extends HTMLElement {
         clientY: e.clientY,
       };
       this._selectionPointerId = e.pointerId;
-      this._selectionModeAdditive = e.shiftKey || e.ctrlKey || e.metaKey;
+      this._holdLassoArmed=false;
+      this._lassoPoints = this._config.selection_shape==='lasso'&&!this._editPositionsMode ? [{x:this._selectionStart.x,y:this._selectionStart.y}] : null;
+      this._selectionModeAdditive = e.shiftKey || e.ctrlKey || e.metaKey || !!(this._config.show_multi_select&&this._multiSelect);
       this._selectionBase = this._selectionModeAdditive ? new Set(this._selectedLights) : null;
 
       // Touch: fresh gesture, no ownership decision yet.
       this._selectionTouchClaim = null;
-      // Holding still briefly claims the marquee outright — the escape hatch
-      // for box drags that START straight down (which the move-direction
-      // arbitration would otherwise hand to the scroller).
-      if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      // A stationary hold claims the marquee before movement. In hybrid
+      // mode it switches this gesture only to lasso; the next drag is a box.
+      const hybrid=this._config.selection_shape==='hold_lasso'&&this._lockPositions&&!this._editPositionsMode;
+      if (e.pointerType === 'touch' || e.pointerType === 'pen' || hybrid) {
         if (this._selectionHoldTimer) clearTimeout(this._selectionHoldTimer);
+        const pointerId=e.pointerId;
         this._selectionHoldTimer = setTimeout(() => {
           this._selectionHoldTimer = null;
-          if (!this._selectionStart || this._selectionPointerId == null) return;
-          this._selectionTouchClaim = 'select';
-          if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(15);
-          // Materialize the box right away as the "selection mode" cue.
-          if (!this._selectionBox) {
-            this._selectionBox = document.createElement('div');
-            this._selectionBox.className = 'selection-box';
-            Object.assign(this._selectionBox.style, {
-              left: `${this._selectionStart.x}px`, top: `${this._selectionStart.y}px`,
-              width: '0px', height: '0px',
-            });
-            this._els.canvas.appendChild(this._selectionBox);
-            if (!this._selectionModeAdditive && this._selectedLights.size > 0) {
-              this._selectedLights.clear();
-              this.updateLights();
-            }
-          }
+          this._activateSelectionHold(pointerId);
         }, 300);
       }
     }
+  }
+
+  _activateSelectionHold(pointerId) {
+    if(!this._selectionStart||this._selectionPointerId!==pointerId||
+       this._selectionTouchClaim==='scroll'||this._selectionBox)return false;
+    this._selectionTouchClaim='select';
+    const hybrid=this._config.selection_shape==='hold_lasso'&&this._lockPositions&&!this._editPositionsMode;
+    if(hybrid){
+      this._holdLassoArmed=true;
+      this._lassoPoints=[{x:this._selectionStart.x,y:this._selectionStart.y}];
+    }
+    if(typeof navigator!=='undefined'&&navigator.vibrate)navigator.vibrate(15);
+    this._selectionBox=this._makeSelectionOverlay();
+    // In hybrid mode an accidental hold without drawing should be a no-op.
+    // Preserve the prior selection until the user actually encloses lights.
+    if(!hybrid&&!this._selectionModeAdditive&&this._selectedLights.size){
+      this._selectedLights.clear();this.updateLights();
+    }
+    return true;
   }
 
   _onPointerMove(e) {
@@ -5789,7 +6918,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._selectionHoldTimer && this._selectionStart && e.pointerId === this._selectionPointerId) {
       const dxh = e.clientX - this._selectionStart.clientX;
       const dyh = e.clientY - this._selectionStart.clientY;
-      if (Math.hypot(dxh, dyh) > 10) {
+      if (Math.hypot(dxh, dyh) > (this._config.selection_shape==='hold_lasso'?5:10)) {
         clearTimeout(this._selectionHoldTimer);
         this._selectionHoldTimer = null;
       }
@@ -5805,9 +6934,8 @@ class SpatialLightColorCard extends HTMLElement {
       const dx = e.clientX - this._selectionStart.clientX;
       const dy = e.clientY - this._selectionStart.clientY;
       if (Math.hypot(dx, dy) > 5) {
-        this._selectionBox = document.createElement('div');
-        this._selectionBox.className = 'selection-box';
-        this._els.canvas.appendChild(this._selectionBox);
+        if(this._selectionHoldTimer){clearTimeout(this._selectionHoldTimer);this._selectionHoldTimer=null;}
+        this._selectionBox = this._makeSelectionOverlay();
         if (!this._selectionModeAdditive && this._selectedLights.size > 0) {
           this._selectedLights.clear();
           this.updateLights();
@@ -5824,7 +6952,11 @@ class SpatialLightColorCard extends HTMLElement {
       const top = Math.min(this._selectionStart.y, y);
       const width = Math.abs(x - this._selectionStart.x);
       const height = Math.abs(y - this._selectionStart.y);
-      Object.assign(this._selectionBox.style, {
+      if(this._lassoPoints){
+        if(!this._holdLassoArmed||this._lassoPoints.length>1||Math.hypot(x-this._selectionStart.x,y-this._selectionStart.y)>5)
+          this._recordLassoPoint(x,y);
+      }
+      else Object.assign(this._selectionBox.style, {
         left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`,
       });
       // Box visuals track every move; the hit-testing + selection commit is
@@ -5836,7 +6968,7 @@ class SpatialLightColorCard extends HTMLElement {
           this._selectionRaf = null;
           const r = this._pendingSelectionRect;
           this._pendingSelectionRect = null;
-          if (r && this._selectionBox) this._selectLightsInBox(r.left, r.top, r.width, r.height);
+          if (r && this._selectionBox) this._applyMarqueeSelection(r);
         });
       }
     }
@@ -5902,6 +7034,7 @@ class SpatialLightColorCard extends HTMLElement {
         clearTimeout(this._selectionHoldTimer);
         this._selectionHoldTimer = null;
       }
+      const wasScroll=this._selectionTouchClaim==='scroll';
       this._selectionTouchClaim = null;
       if (this._selectionBox) {
         // Rubber-band completed. Flush any hit-test still waiting on its
@@ -5910,13 +7043,19 @@ class SpatialLightColorCard extends HTMLElement {
           cancelAnimationFrame(this._selectionRaf);
           this._selectionRaf = null;
         }
-        if (this._pendingSelectionRect) {
-          const r = this._pendingSelectionRect;
-          this._pendingSelectionRect = null;
-          this._selectLightsInBox(r.left, r.top, r.width, r.height);
+        const r=this._pendingSelectionRect;
+        this._pendingSelectionRect=null;
+        if(this._lassoPoints){
+          const rect=this._els.canvas.getBoundingClientRect();
+          this._recordLassoPoint(e.clientX-rect.left,e.clientY-rect.top,true);
         }
+        this._applyMarqueeSelection(r);
         this._selectionBox.remove();
         this._selectionBox = null;
+      } else if (wasScroll) {
+        // Do not change selection when the gesture belonged to page scrolling.
+      } else if (this._selectRoomAt(e.clientX,e.clientY)) {
+        // Completed room tap, not a marquee or a light action.
       } else if (!this._selectionModeAdditive && this._selectedLights.size > 0) {
         // A completed tap on empty canvas deselects. This lives here (not in
         // pointerdown) so a scroll the browser reclaims mid-gesture — which
@@ -5925,6 +7064,8 @@ class SpatialLightColorCard extends HTMLElement {
         this.updateLights();
       }
       this._selectionStart = null;
+      this._lassoPoints = null;
+      this._holdLassoArmed=false;
       this._selectionPointerId = null;
       this._selectionBase = null;
       this._selectionModeAdditive = false;
@@ -5945,7 +7086,7 @@ class SpatialLightColorCard extends HTMLElement {
             this._toggleEntity(this._pendingTap.entity);
           }
           this._lastTap = { entity: this._pendingTap.entity, time: now };
-        } else if (isTouch && this._lastTap && this._lastTap.entity === this._pendingTap.entity && (now - this._lastTap.time) < 350) {
+        } else if (isTouch && !this._multiSelect && this._lastTap && this._lastTap.entity === this._pendingTap.entity && (now - this._lastTap.time) < 350) {
           this._toggleEntity(this._pendingTap.entity);
           this._lastTap = null;
         } else {
@@ -6005,6 +7146,7 @@ class SpatialLightColorCard extends HTMLElement {
       this._pendingElementTap = null;
     }
     this._elementLongPressTriggered = false;
+    if(this._floatingSelectionPointer===e.pointerId){this._floatingSelectionPointer=null;this._syncFloatingControls();}
   }
 
   _onPointerCancel() {
@@ -6023,6 +7165,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (!targetLight) return;
     const entity = targetLight.dataset.entity;
     if (!entity) return;
+    if(this._multiSelect)return;
     if (this._togglesOnSingleTap(entity)) {
       return;
     }
@@ -6052,6 +7195,10 @@ class SpatialLightColorCard extends HTMLElement {
    */
   _handleCanvasTouchMove(e) {
     if (!this._selectionStart) return;
+    if(this._config.selection_shape==='hold_lasso'&&e.touches.length>1){
+      this._cancelActiveInteractions();
+      return;
+    }
     if (this._selectionTouchClaim === 'scroll') return;
     if (this._selectionTouchClaim === 'select') {
       e.preventDefault();
@@ -6059,6 +7206,12 @@ class SpatialLightColorCard extends HTMLElement {
     }
     const touchScrollActive = this._config.canvas_touch_scroll && this._lockPositions && !this._editPositionsMode;
     if (!touchScrollActive) {
+      if(this._config.selection_shape==='hold_lasso'&&this._selectionHoldTimer){
+        const t=e.touches[0];
+        if(t&&Math.hypot(t.clientX-this._selectionStart.clientX,t.clientY-this._selectionStart.clientY)>5){
+          clearTimeout(this._selectionHoldTimer);this._selectionHoldTimer=null;
+        }
+      }
       this._selectionTouchClaim = 'select';
       e.preventDefault();
       return;
@@ -6123,6 +7276,9 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _cancelActiveInteractions() {
+    this._floatingSelectionPointer=null;
+    this._floatingControlDrag=null;this._floatingPanelPointer=null;
+    this._syncFloatingControls();
     this._dragState = null;
     if (this.shadowRoot) {
       this.shadowRoot.querySelectorAll('.light.dragging').forEach(node => node.classList.remove('dragging'));
@@ -6144,6 +7300,8 @@ class SpatialLightColorCard extends HTMLElement {
       this._selectionBox = null;
     }
     this._selectionStart = null;
+    this._lassoPoints = null;
+    this._holdLassoArmed=false;
     this._selectionPointerId = null;
     this._selectionBase = null;
     this._selectionModeAdditive = false;
@@ -6180,7 +7338,197 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._pendingTemperature != null) this._handleTemperatureChange();
   }
 
+
+  static normalizeSelectionZones(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.slice(0,500).flatMap(zone => {
+      if (!zone || !Array.isArray(zone.points) || zone.points.length<3 || zone.points.length>500) return [];
+      const points=zone.points.map(p=>Array.isArray(p)?{x:p[0],y:p[1]}:p);
+      if (!points.every(p=>p && Number.isFinite(p.x) && Number.isFinite(p.y))) return [];
+      return [{name:typeof zone.name==='string'?zone.name:'',points:points.map(({x,y})=>({x,y}))}];
+    });
+  }
+
+  // Even-odd containment; include points exactly on an edge.
+  static pointInSelectionPolygon(x,y,points) {
+    if (!points || points.length<3) return false;
+    let inside=false;
+    for(let i=0,j=points.length-1;i<points.length;j=i++){
+      const a=points[j],b=points[i],dx=b.x-a.x,dy=b.y-a.y;
+      const cross=(x-a.x)*dy-(y-a.y)*dx;
+      if(Math.abs(cross)<1e-7 && x>=Math.min(a.x,b.x)-1e-7 && x<=Math.max(a.x,b.x)+1e-7 &&
+         y>=Math.min(a.y,b.y)-1e-7 && y<=Math.max(a.y,b.y)+1e-7) return true;
+      if((a.y>y)!==(b.y>y) && x<(b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x)inside=!inside;
+    }
+    return inside;
+  }
+
+  _isGroupSelectable(id) {
+    return this._isSelectableEntity(id) && !(this._config.group_selection_exclusions || []).includes(id);
+  }
+
+  // Never send a group command that implicitly includes an excluded fixture.
+  // Explicitly selecting an excluded individual light remains possible.
+  _safeSelectionOperands(ids) {
+    const excluded=new Set(this._config.group_selection_exclusions||[]);
+    if(!excluded.size)return [...ids];
+    const explicit=new Set(ids),out=new Set();
+    const verified=(id,seen=new Set())=>{
+      if(typeof id!=='string'||seen.has(id)||excluded.has(id)||!this._hass?.states?.[id])return false;
+      const children=id.startsWith('light.')?this._knownLightGroupMembers(id):this._groupMembersOf(id);
+      if(children===null)return true;
+      if(!children.length)return !id.startsWith('light.')&&!id.startsWith('scene.');
+      const next=new Set(seen);next.add(id);
+      return children.every(child=>verified(child,next));
+    };
+    const visit=(id,ancestors=new Set(),direct=false)=>{
+      if(ancestors.has(id)||(!direct&&excluded.has(id)))return;
+      const children=id.startsWith('light.')?this._knownLightGroupMembers(id):this._groupMembersOf(id);
+      const known=Array.isArray(children)&&children.length;
+      if(!known){
+        // Known group with unresolved membership: cannot prove protection.
+        if(id.startsWith('light.')&&Array.isArray(children))return;
+        if(id.startsWith('scene.'))return;
+        out.add(id);return;
+      }
+      const unsafe=!children.every(child=>verified(child,new Set([id])));
+      if(!unsafe){out.add(id);return;}
+      // Scenes cannot be partially applied.
+      if(!id.startsWith('light.'))return;
+      const next=new Set(ancestors);next.add(id);
+      for(const member of children)visit(member,next,false);
+    };
+    for(const id of explicit)visit(id,new Set(),true);
+    return [...out];
+  }
+
+
+  // Flood the plan at bounded resolution. Four-connected cells cannot leak
+  // diagonally across sampled walls. Only enclosed components count as rooms;
+  // imported or manually authored polygons always take priority.
+  static detectRoomCells(walls,width=160,height=160) {
+    const cols=Math.max(20,Math.min(240,Math.round(width))),rows=Math.max(20,Math.min(240,Math.round(height)));
+    const cells=new Int32Array(cols*rows);
+    const at=(x,y)=>y*cols+x;
+    for(const w of walls){
+      const ax=w.x1*(cols-1)/100,ay=w.y1*(rows-1)/100,bx=w.x2*(cols-1)/100,by=w.y2*(rows-1)/100;
+      if(![ax,ay,bx,by].every(Number.isFinite))continue;
+      const steps=Math.max(1,Math.min(1500,Math.ceil(Math.hypot(bx-ax,by-ay)*2)));
+      for(let i=0;i<=steps;i++){
+        const x=Math.round(ax+(bx-ax)*i/steps),y=Math.round(ay+(by-ay)*i/steps);
+        if(x>=0&&x<cols&&y>=0&&y<rows)cells[at(x,y)]=-1;
+      }
+    }
+    const queue=new Int32Array(cells.length);let region=0;const rooms=[];
+    for(let i=0;i<cells.length;i++){
+      if(cells[i]!==0)continue;
+      const id=++region;let start=0,end=1,edge=false,sx=0,sy=0;queue[0]=i;cells[i]=id;
+      while(start<end){
+        const k=queue[start++],x=k%cols,y=Math.floor(k/cols);sx+=x;sy+=y;
+        if(!x||!y||x===cols-1||y===rows-1)edge=true;
+        for(const n of [x>0?k-1:-1,x<cols-1?k+1:-1,y>0?k-cols:-1,y<rows-1?k+cols:-1]){
+          if(n<0||cells[n]!==0)continue;cells[n]=id;queue[end++]=n;
+        }
+      }
+      if(edge||end<9){for(let j=0;j<end;j++)cells[queue[j]]=-2;}
+      else rooms.push({id,count:end,x:sx/end/(cols-1)*100,y:sy/end/(rows-1)*100});
+    }
+    const roomAt=(x,y)=>{
+      if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||x>100||y<0||y>100)return 0;
+      return Math.max(0,cells[at(Math.round(x*(cols-1)/100),Math.round(y*(rows-1)/100))]);
+    };
+    return {cells,cols,rows,rooms,roomAt};
+  }
+
+  _detectedRooms() {
+    if(!this._config.auto_room_detection)return null;
+    const p=this._config.floorplan_geometry;
+    const walls=p?(()=>{const f=SpatialLightColorCard.importedPlanFrame(p);return p.walls.filter(w=>w.kind!=='railing').map(w=>{const a=f.percent(w.x1,w.y1),b=f.percent(w.x2,w.y2);return {x1:a.x,y1:a.y,x2:b.x,y2:b.y};});})():this._config.glow_walls;
+    if(!walls?.length)return null;
+    const rect=this._els.canvas?.getBoundingClientRect();
+    const ratio=rect?.width&&rect?.height?rect.width/rect.height:1;
+    const cols=180,rows=Math.max(40,Math.min(240,Math.round(cols/ratio)));
+    const key=JSON.stringify([walls,cols,rows]);
+    if(this._detectedRoomCache?.key!==key)this._detectedRoomCache={key,value:SpatialLightColorCard.detectRoomCells(walls,cols,rows)};
+    return this._detectedRoomCache.value;
+  }
+
+  _roomSelectionZones() {
+    const explicit=this._config.selection_zones||[];
+    const p=this._config.floorplan_geometry;
+    if(!p)return explicit;
+    const {percent}=SpatialLightColorCard.importedPlanFrame(p);
+    return [...explicit,...p.areas.map(a=>({name:a.name,points:a.points.map(v=>percent(v.x,v.y))}))];
+  }
+
+  _selectRoomAt(clientX,clientY) {
+    if(!this._config.tap_room_to_select||this._editPositionsMode||!this._lockPositions)return false;
+    const rect=this._els.canvas.getBoundingClientRect();
+    if(!rect.width||!rect.height)return false;
+    const x=(clientX-rect.left)/rect.width*100,y=(clientY-rect.top)/rect.height*100;
+    const contains=SpatialLightColorCard.pointInSelectionPolygon;
+    const area=p=>Math.abs(p.reduce((sum,a,i)=>{const b=p[(i+1)%p.length];return sum+a.x*b.y-a.y*b.x;},0));
+    const zone=this._roomSelectionZones().filter(z=>contains(x,y,z.points)).sort((a,b)=>area(a.points)-area(b.points))[0];
+    const auto=zone?null:this._detectedRooms(),region=auto?.roomAt(x,y);
+    if(!zone&&!region)return false;
+    const inside=new Set();
+    for(const light of this.shadowRoot.querySelectorAll('.light')){
+      const id=light.dataset.entity;
+      if(!this._isGroupSelectable(id))continue;
+      const r=light.getBoundingClientRect();
+      const px=(r.left+r.width/2-rect.left)/rect.width*100,py=(r.top+r.height/2-rect.top)/rect.height*100;
+      if(zone?contains(px,py,zone.points):auto.roomAt(px,py)===region)inside.add(id);
+    }
+    const current=this._selectedLights;
+    const all=inside.size>0&&[...inside].every(id=>current.has(id));
+    let target;
+    if(this._selectionModeAdditive){
+      target=new Set(current);
+      for(const id of inside)all?target.delete(id):target.add(id);
+    }else target=all&&inside.size===current.size?new Set():inside;
+    this._commitSelection(target);
+    return true;
+  }
+
+  _makeSelectionOverlay() {
+    const box=document.createElement('div');
+    box.className='selection-box';
+    if(this._lassoPoints){
+      box.classList.add('lasso-selection');
+      box.innerHTML='<svg width="100%" height="100%" aria-hidden="true"><polygon fill="color-mix(in srgb, var(--accent-primary) 12%, transparent)" stroke="var(--accent-primary)" stroke-width="1.5" stroke-linejoin="round"/>'+
+        (this._holdLassoArmed?'<circle class="lasso-ready" cx="'+this._selectionStart.x+'" cy="'+this._selectionStart.y+'" r="9" fill="none" stroke="var(--accent-primary)" stroke-width="2" stroke-dasharray="3 2"/>':'')+'</svg>';
+      Object.assign(box.style,{left:'0',top:'0',width:'100%',height:'100%'});
+    }else Object.assign(box.style,{left:this._selectionStart.x+'px',top:this._selectionStart.y+'px',width:'0px',height:'0px'});
+    this._els.canvas.appendChild(box);
+    return box;
+  }
+
+  _recordLassoPoint(x,y,force=false) {
+    const points=this._lassoPoints;
+    if(!points)return;
+    const last=points[points.length-1];
+    if(!force&&Math.hypot(x-last.x,y-last.y)<3)return;
+    if(x===last.x&&y===last.y)return;
+    if(points.length>=2048)this._lassoPoints=points.filter((_,i)=>i%2===0);
+    this._lassoPoints.push({x,y});
+    this._selectionBox?.querySelector('.lasso-ready')?.remove();
+    const poly=this._selectionBox?.querySelector('polygon');
+    if(poly)poly.setAttribute('points',this._lassoPoints.map(p=>p.x+','+p.y).join(' '));
+  }
+
+  _applyMarqueeSelection(rect) {
+    if(this._lassoPoints){
+      const points=this._lassoPoints;
+      if(this._holdLassoArmed&&points.length<3)return;
+      this._selectLightsWhere((x,y)=>SpatialLightColorCard.pointInSelectionPolygon(x,y,points));
+    }else if(rect)this._selectLightsInBox(rect.left,rect.top,rect.width,rect.height);
+  }
+
   _selectLightsInBox(left, top, width, height) {
+    this._selectLightsWhere((x,y)=>x>=left&&x<=left+width&&y>=top&&y<=top+height);
+  }
+
+  _selectLightsWhere(contains) {
     const lights = this.shadowRoot.querySelectorAll('.light');
     const rect = this._els.canvas.getBoundingClientRect();
     const inside = new Set();
@@ -6188,8 +7536,8 @@ class SpatialLightColorCard extends HTMLElement {
       const r = light.getBoundingClientRect();
       const cx = r.left - rect.left + r.width / 2;
       const cy = r.top - rect.top + r.height / 2;
-      if (cx >= left && cx <= left + width && cy >= top && cy <= top + height) {
-        if (this._isSelectableEntity(light.dataset.entity)) {
+      if (contains(cx,cy)) {
+        if (this._isGroupSelectable(light.dataset.entity)) {
           inside.add(light.dataset.entity);
         }
       }
@@ -6956,6 +8304,727 @@ class SpatialLightColorCard extends HTMLElement {
     return html;
   }
 
+
+  // A group preset is a state map for an exact, explicitly selected set of
+  // light entities. Do not expand it to other lights or dispatch via a scene.
+  _normalizeGroupPresets(raw, entities) {
+    if (!Array.isArray(raw)) return [];
+    const allowed = new Set(entities);
+    return raw.flatMap(preset => {
+      if (!preset || typeof preset.name !== 'string' || !preset.name.trim() ||
+          !preset.states || typeof preset.states !== 'object' || Array.isArray(preset.states)) return [];
+      const entries = Object.entries(preset.states);
+      if (entries.length < 2) return [];
+      const clean = {};
+      for (const [id, value] of entries) {
+        if (!/^light\.[a-z0-9_]+$/.test(id) || !allowed.has(id) || !value ||
+            typeof value !== 'object' || Array.isArray(value)) return [];
+        if (!Object.keys(value).every(k => ['state','brightness','rgb_color','color_temp_kelvin'].includes(k))) return [];
+        const state = value.state ?? 'on';
+        if (state !== 'on' && state !== 'off') return [];
+        if (state === 'off') {
+          if (Object.keys(value).some(k => k !== 'state')) return [];
+          clean[id] = {state};
+          continue;
+        }
+        const data = {state};
+        if ('brightness' in value) {
+          if (!Number.isInteger(value.brightness) || value.brightness < 1 || value.brightness > 255) return [];
+          data.brightness = value.brightness;
+        }
+        if ('rgb_color' in value && 'color_temp_kelvin' in value) return [];
+        if ('rgb_color' in value) {
+          if (!Array.isArray(value.rgb_color) || value.rgb_color.length !== 3 ||
+              !value.rgb_color.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return [];
+          data.rgb_color = [...value.rgb_color];
+        }
+        if ('color_temp_kelvin' in value) {
+          if (!Number.isInteger(value.color_temp_kelvin) || value.color_temp_kelvin < 1000 || value.color_temp_kelvin > 40000) return [];
+          data.color_temp_kelvin = value.color_temp_kelvin;
+        }
+        clean[id] = data;
+      }
+      return [{name:preset.name.trim(),states:clean}];
+    });
+  }
+
+  _groupPresetMatches(preset) {
+    const ids = Object.keys(preset.states);
+    const safe=new Set(this._safeSelectionOperands([...this._selectedLights]));
+    return ids.length === safe.size && ids.every(id => safe.has(id));
+  }
+
+  _groupPresetAvailable(preset) {
+    return Object.entries(preset.states).every(([id, state]) => {
+      if (!this._isEntityAvailable(id)) return false;
+      if (state.state === 'off') return true;
+      if ('brightness' in state && !this._getServiceTargets([id], 'brightness').length) return false;
+      if ('rgb_color' in state && !this._getServiceTargets([id], 'rgb').length) return false;
+      if ('color_temp_kelvin' in state) {
+        if (!this._getServiceTargets([id], 'color_temp').length) return false;
+        const a = this._hass.states[id].attributes || {};
+        if (Number.isFinite(a.min_color_temp_kelvin) && state.color_temp_kelvin < a.min_color_temp_kelvin) return false;
+        if (Number.isFinite(a.max_color_temp_kelvin) && state.color_temp_kelvin > a.max_color_temp_kelvin) return false;
+      }
+      return true;
+    });
+  }
+
+
+  static normalizeScenePreviews(raw) {
+    const out={};
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))return out;
+    for(const [id,colors] of Object.entries(raw).slice(0,500)){
+      if(!/^scene\.[a-z0-9_]+$/.test(id)||!Array.isArray(colors))continue;
+      const valid=colors.slice(0,12).filter(c=>typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c)).map(c=>c.toLowerCase());
+      if(valid.length)out[id]=valid;
+    }
+    return out;
+  }
+
+  _normalizeSceneMembers(raw) {
+    const clean = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
+    for (const [id, members] of Object.entries(raw)) {
+      if (/^scene\.[a-z0-9_]+$/.test(id) && Array.isArray(members) && members.length &&
+          members.every(m => typeof m === 'string' && /^light\.[a-z0-9_]+$/.test(m))) {
+        clean[id] = [...new Set(members)];
+      }
+    }
+    return clean;
+  }
+
+  // Return null for a single light, an array for a known group (possibly
+  // empty if its membership cannot be verified). Never use names for matching.
+  _knownLightGroupMembers(id) {
+    const a = this._hass?.states?.[id]?.attributes || {};
+    if (Array.isArray(a.entity_id)) {
+      if (a.is_hue_group && Array.isArray(a.lights) && a.lights.length !== a.entity_id.length) return [];
+      return a.entity_id;
+    }
+    const mqttMembers = this._zigbeeGroups?.get(id);
+    if (mqttMembers instanceof Set) return [...mqttMembers];
+    if (a.is_hue_group || this._hass?.entities?.[id]?.platform === 'group') return [];
+    return null;
+  }
+
+  _expandLightMembers(ids) {
+    const result = new Set();
+    const visiting = new Set();
+    const visit = id => {
+      if (typeof id !== 'string' || !/^light\.[a-z0-9_]+$/.test(id) ||
+          !this._hass?.states?.[id] || visiting.has(id)) return false;
+      const members = this._knownLightGroupMembers(id);
+      if (members === null) { result.add(id); return true; }
+      if (!members.length) return false;
+      visiting.add(id);
+      const ok = members.every(visit);
+      visiting.delete(id);
+      return ok;
+    };
+    return Array.isArray(ids) && ids.length && ids.every(visit) ? result : null;
+  }
+
+  _selectedSceneLightMembers() {
+    // Use real selected lights, not the fallback default entity.
+    return this._expandLightMembers(this._getControlledEntities().filter(id => id.startsWith('light.')));
+  }
+
+  _resolveSceneMembers(id, hueGroups) {
+    const a = this._hass?.states?.[id]?.attributes || {};
+    // Native HA scenes publish entity_id, including any non-light entities.
+    // An explicit mapping cannot override those authoritative members.
+    if ('entity_id' in a) return this._expandLightMembers(a.entity_id);
+    const reg = this._hass?.entities?.[id];
+    if (reg?.platform === 'hue' && reg.device_id) {
+      const candidates = hueGroups.get(reg.device_id) || [];
+      if (candidates.length === 1) {
+        const members = this._expandLightMembers([candidates[0]]);
+        if (members) return members;
+      }
+    }
+    return this._expandLightMembers(this._config.scene_members?.[id]);
+  }
+
+  _sceneMembershipCatalog(force=false) {
+    const states=this._hass?.states||{},registry=this._hass?.entities,manual=this._config.scene_members;
+    const old=this._sceneCatalog;
+    if(!force&&old?.states===states&&old.registry===registry&&old.zigbee===this._zigbeeGroups&&old.manual===manual)return old;
+    const hueGroups=new Map(),sceneIds=[],parts=[];
+    // HA state references change on every brightness report. Only topology
+    // and scene metadata determine matching; ignore other light attributes.
+    for(const id in states){
+      const a=states[id]?.attributes||{},reg=registry?.[id];
+      if(id.startsWith('scene.')){
+        sceneIds.push(id);parts.push([id,a.entity_id,a.id,a.name,a.friendly_name,states[id].state==='unavailable',reg?.platform,reg?.device_id]);
+      }else if(id.startsWith('light.')){
+        const members=this._knownLightGroupMembers(id);
+        parts.push([id,members,!!a.is_hue_group,a.is_hue_group?reg?.device_id:null,a.is_hue_group?reg?.platform:null]);
+        if(a.is_hue_group&&reg?.platform==='hue'&&reg.device_id){
+          if(!hueGroups.has(reg.device_id))hueGroups.set(reg.device_id,[]);
+          hueGroups.get(reg.device_id).push(id);
+        }
+      }
+    }
+    const signature=JSON.stringify([parts,manual]);
+    if(!force&&old?.signature===signature){
+      old.states=states;old.registry=registry;old.zigbee=this._zigbeeGroups;old.manual=manual;return old;
+    }
+    const scenes=[];
+    for(const id of sceneIds){
+      const st=states[id],members=this._resolveSceneMembers(id,hueGroups);
+      if(!members?.size)continue;
+      const a=st.attributes||{};
+      scenes.push({id,name:a.name||a.friendly_name||id,count:members.size,available:st.state!=='unavailable',members});
+    }
+    const catalog={states,registry,zigbee:this._zigbeeGroups,manual,signature,scenes,selectionKey:null,matches:null};
+    if(!force)this._sceneCatalog=catalog;
+    return catalog;
+  }
+
+  _getMatchingScenes(force=false) {
+    if (!this._config.show_matching_scenes || !this._selectedLights.size) return [];
+    const selected=this._selectedSceneLightMembers();
+    if(!selected?.size)return [];
+    const catalog=this._sceneMembershipCatalog(force),selectionKey=JSON.stringify([...selected].sort());
+    if(!force&&catalog.selectionKey===selectionKey)return catalog.matches;
+    const matches=catalog.scenes.filter(m=>[...m.members].every(id=>selected.has(id))).map(m=>({...m,selectedCount:selected.size,exact:m.count===selected.size}));
+    matches.sort((a,b)=>Number(b.exact)-Number(a.exact)||b.count-a.count||String(a.name).localeCompare(String(b.name))||a.id.localeCompare(b.id));
+    if(!force){catalog.selectionKey=selectionKey;catalog.matches=matches;}
+    return matches;
+  }
+
+  // Previews describe stored states, never the current lights or a guessed
+  // palette based on a scene's name. Native colors are approximate swatches.
+  _sceneStateSwatch(raw) {
+    const v=typeof raw==='string'||typeof raw==='boolean'?{state:raw}:raw;
+    if(!v||typeof v!=='object')return {kind:'unknown'};
+    if(v.state==='off'||v.state===false)return {kind:'off'};
+    if(v.state!=='on'&&v.state!==true)return {kind:'unknown'};
+    const valid=(a,n,max=255)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=0&&x<=max);
+    const clamp=x=>Math.max(0,Math.min(255,Math.round(x)));
+    let rgb=null;
+    const kelvin=Number(v.color_temp_kelvin??v.kelvin??(v.color_temp>0?1000000/v.color_temp:NaN));
+    if(v.color_mode==='color_temp'&&kelvin>0)rgb=this._kelvinToRgb(kelvin);
+    else if(valid(v.rgb_color,3))rgb=v.rgb_color;
+    else if(valid(v.rgbw_color,4)||valid(v.rgbww_color,5)){
+      const a=v.rgbw_color||v.rgbww_color;
+      const white=a.length===4?a[3]:Math.max(a[3],a[4]);
+      const w=a.length===4?[255,255,255]:this._kelvinToRgb(2700+3800*(a[4]/Math.max(1,a[3]+a[4])));
+      rgb=a.slice(0,3).map((c,i)=>clamp(c+white*w[i]/255));
+    }else if(valid(v.hs_color,2,360)&&v.hs_color[1]<=100){
+      const [h,s]=v.hs_color, sat=s/100,c=sat,x=c*(1-Math.abs((h/60)%2-1)),m=1-c;
+      rgb=([[c,x,0],[x,c,0],[0,c,x],[0,x,c],[x,0,c],[c,0,x]][Math.floor(h/60)%6]).map(a=>clamp((a+m)*255));
+    }else if(valid(v.xy_color,2,1)&&v.xy_color[1]>.0001){
+      const [x,y]=v.xy_color,X=x/y,Z=(1-x-y)/y;
+      let c=[1.656492*X-.354851-.255038*Z,-.707196*X+1.655397+.036152*Z,.051713*X-.121364+1.011530*Z].map(v=>Math.max(0,v));
+      const max=Math.max(1,...c);rgb=c.map(v=>{v/=max;return clamp(255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055));});
+    }else if(kelvin>0)rgb=this._kelvinToRgb(kelvin);
+    if(!rgb)return {kind:'unknown'};
+    const brightness=Number.isFinite(v.brightness)?Math.max(0,Math.min(1,v.brightness/255)):1;
+    if(brightness===0)return {kind:'off'};
+    // Preview brightness without making dim saturated colors illegible.
+    const scale=.30+.70*Math.sqrt(brightness);
+    return {kind:'color',rgb:rgb.map(c=>clamp(c*scale))};
+  }
+
+  _scenePalette(entities) {
+    if(!entities||typeof entities!=='object'||Array.isArray(entities))return [];
+    const bins=new Map();
+    for(const [id,state] of Object.entries(entities)){
+      if(!id.startsWith('light.'))continue;
+      const swatch=this._sceneStateSwatch(state);
+      const key=swatch.kind==='color'?'c:'+swatch.rgb.map(c=>Math.round(c/24)).join(','):swatch.kind;
+      const entry=bins.get(key);
+      if(entry)entry.count++;else bins.set(key,{...swatch,count:1});
+    }
+    const color=[...bins.values()].filter(s=>s.kind==='color').sort((a,b)=>b.count-a.count);
+    // Preserve off/unknown markers even in a very diverse scene.
+    const result=color.slice(0,Math.max(1,8-(bins.has('off')?1:0)-(bins.has('unknown')?1:0)));
+    if(color.length>result.length)for(const omitted of color.slice(result.length)){
+      let best=result[0],d=Infinity;
+      for(const c of result){const q=c.rgb.reduce((n,v,i)=>n+(v-omitted.rgb[i])**2,0);if(q<d){best=c;d=q;}}
+      best.count+=omitted.count;
+    }
+    const hue=rgb=>Math.atan2(Math.sqrt(3)*(rgb[1]-rgb[2]),2*rgb[0]-rgb[1]-rgb[2]);
+    result.sort((a,b)=>hue(a.rgb)-hue(b.rgb));
+    for(const key of ['unknown','off'])if(bins.has(key))result.push(bins.get(key));
+    return result;
+  }
+
+  _scenePaletteHtml(palette,source='') {
+    const esc=v=>this._escapeHtml(v);
+    if(!palette?.length)return '<span class="scene-swatch scene-swatch-unavailable" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="4" width="17" height="16" rx="4"/><circle cx="9" cy="9" r="1.5"/><path d="m4 16 5-4 4 3 3-4 4 5" stroke-linejoin="round" opacity=".7"/></svg><span>No preview</span></span>';
+    const allOff=palette.every(p=>p.kind==='off');
+    return '<span class="scene-swatch" data-palette-source="'+esc(source)+'" aria-hidden="true">'+palette.map(p=>{
+      const style='flex:'+Math.max(1,Math.min(10000,Number(p.count)||1))+' 1 0;'+(p.kind==='color'?'background:rgb('+p.rgb.map(v=>Math.max(0,Math.min(255,Math.round(v)))).join(',')+');':'');
+      return '<i class="scene-band '+(p.kind==='off'?'scene-band-off':p.kind==='unknown'?'scene-band-unknown':'')+'" style="'+style+'"></i>';
+    }).join('')+(allOff?'<span class="scene-off-label">All off</span>':'')+'</span>';
+  }
+
+  _scenePreviewScope() {
+    return String(this._hass?.user?.id||'')+'|'+String(this._hass?.user?.is_admin===true);
+  }
+
+  _scenePreviewId(id) {
+    const v=this._hass?.states?.[id]?.attributes?.id;
+    // HA exposes its editable scene's unique config ID separately from
+    // the scene entity ID. Never construct IDs from names or entity slugs.
+    return (typeof v==='string'||typeof v==='number')&&String(v).length>0&&String(v).length<=256?String(v):null;
+  }
+
+  _scenePreview(id) {
+    const custom=this._config.scene_previews?.[id];
+    if(custom?.length)return {palette:custom.map(c=>({kind:'color',rgb:[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),count:1})),source:'Custom preview'};
+    const configId=this._scenePreviewId(id);
+    if(!configId||this._hass?.user?.is_admin!==true||this._scenePreviewCacheScope!==this._scenePreviewScope())return null;
+    const entry=this._scenePreviewCache?.get(configId);
+    return entry?.palette?.length?{palette:entry.palette,source:'Stored scene colors'}:null;
+  }
+
+  _scheduleScenePreviews() {
+    if(this._scenePreviewRaf!=null||typeof requestAnimationFrame!=='function'||!this.isConnected)return;
+    this._scenePreviewRaf=requestAnimationFrame(()=>{this._scenePreviewRaf=null;this._loadVisibleScenePreviews();});
+  }
+
+  _loadVisibleScenePreviews() {
+    if(this._hass?.user?.is_admin!==true||typeof this._hass.callApi!=='function'||!this.isConnected)return;
+    const scope=this._scenePreviewScope();
+    if(this._scenePreviewCacheScope!==scope){
+      this._scenePreviewCacheScope=scope;this._scenePreviewCache=new Map();
+      this._scenePreviewInFlight=new Set();
+    }
+    const cache=this._scenePreviewCache,inFlight=this._scenePreviewInFlight,rail=this.shadowRoot?.querySelector('.scene-rail');
+    if(!rail||!rail.clientWidth)return;
+    const rect=rail.getBoundingClientRect(),now=Date.now();this._scenePreviewLastScan=now;
+    for(const tile of rail.querySelectorAll('[data-matching-scene]')){
+      if(inFlight.size>=3)break;
+      const b=tile.getBoundingClientRect();
+      if(b.right<rect.left-150||b.left>rect.right+160)continue;
+      const id=tile.dataset.matchingScene,configId=this._scenePreviewId(id);
+      if(!configId||this._config.scene_previews?.[id]?.length||inFlight.has(configId)||(cache.get(configId)?.expires||0)>now)continue;
+      inFlight.add(configId);
+      const hass=this._hass;
+      // GET only, no scene activation or external traffic to guess palettes.
+      Promise.resolve().then(()=>hass.callApi('GET','config/scene/config/'+encodeURIComponent(configId))).then(raw=>{
+        const palette=this._scenePalette(raw?.entities);
+        cache.set(configId,{palette,expires:Date.now()+5*60*1000});
+      },()=>cache.set(configId,{palette:[],expires:Date.now()+10*60*1000})).catch(()=>cache.set(configId,{palette:[],expires:Date.now()+10*60*1000})).finally(()=>{
+        inFlight.delete(configId);
+        while(cache.size>160)cache.delete(cache.keys().next().value);
+        if(this.isConnected&&this._scenePreviewCache===cache&&this._scenePreviewScope()===scope){this._refreshGroupPresets();this._scheduleScenePreviews();}
+      });
+    }
+  }
+
+  _rememberSavedScenePreview(configId,entities) {
+    if(this._scenePreviewCacheScope!==this._scenePreviewScope()){
+      this._scenePreviewCacheScope=this._scenePreviewScope();this._scenePreviewCache=new Map();this._scenePreviewInFlight=new Set();
+    }
+    this._scenePreviewCache.set(String(configId),{palette:this._scenePalette(entities),expires:Date.now()+5*60*1000});
+    while(this._scenePreviewCache.size>160)this._scenePreviewCache.delete(this._scenePreviewCache.keys().next().value);
+  }
+
+  _sceneTile({key,attrs,name,detail,available,preview}) {
+    const esc=v=>this._escapeHtml(v),feedback=this._sceneFeedback?.get(key),busy=feedback==='busy',done=feedback==='done';
+    const palette=preview?.palette||[],source=preview?.source||'Color preview unavailable';
+    const title=name+' · '+detail+' · '+source+(available?'':' · Unavailable');
+    return '<button type="button" class="scene-tile" data-scene-key="'+esc(key)+'" '+attrs+' '+(!available?'disabled ':'')+(busy?'aria-busy="true" aria-disabled="true" ':'')+'title="'+esc(title)+'" aria-label="'+esc(title)+'">'+
+      '<span class="scene-tile-art">'+this._scenePaletteHtml(palette,source)+(busy?'<span class="scene-feedback scene-spinner" aria-hidden="true"></span>':done?'<span class="scene-feedback" aria-hidden="true">✓</span>':'')+'</span>'+
+      '<span class="scene-tile-name">'+esc(name)+'</span><span class="scene-tile-detail">'+esc(detail)+'</span></button>';
+  }
+
+  _renderMatchingSceneContent() {
+    return this._getMatchingScenes().map(m=>this._sceneTile({key:'scene:'+m.id,attrs:'data-matching-scene="'+this._escapeHtml(m.id)+'"',name:m.name,
+      detail:m.exact?(m.count===1?'1 light':m.count+' lights'):m.count+' of '+m.selectedCount+' lights',available:m.available,preview:this._scenePreview(m.id)})).join('');
+  }
+
+  async _applySceneTile(key,apply) {
+    this._sceneFeedback ||= new Map();
+    if(this._sceneFeedback.get(key)==='busy')return false;
+    this._sceneFeedback.set(key,'busy');this._refreshGroupPresets();
+    let ok=false;
+    try{ok=await apply();return ok;}
+    finally{
+      if(ok){
+        this._sceneFeedback.set(key,'done');
+        setTimeout(()=>{if(this._sceneFeedback?.get(key)==='done'){this._sceneFeedback.delete(key);if(this.isConnected)this._refreshGroupPresets();}},1600);
+      }else this._sceneFeedback.delete(key);
+      if(this.isConnected)this._refreshGroupPresets();
+    }
+  }
+
+  async _activateMatchingScene(id) {
+    // Revalidate against current membership and selection, never trust stale DOM.
+    const scene = this._getMatchingScenes(true).find(m => m.id === id && m.available);
+    if (!scene) return false;
+    try {
+      this._captureUndo('scene', [...scene.members]);
+      await this._svc('scene','turn_on',{entity_id:id});
+      this._announceApplied(scene.name,[...scene.members]);
+      return true;
+    } catch (err) {
+      this._announce('Scene activation failed: '+scene.name);
+      console.warn('[spatial-light-card] scene activation failed',err);
+      return false;
+    }
+  }
+
+  _getShuffleSlots() {
+    if (!this._config.shuffle_colors) return [];
+    const slots = [];
+    const ids=new Set();
+    for(const root of this._getControlledEntities()){
+      if(!root.startsWith('light.'))continue;
+      const leaves=this._expandLightMembers([root]);
+      if(leaves)for(const id of leaves)ids.add(id);
+    }
+    for (const id of ids) {
+      const st = this._hass?.states?.[id];
+      if (st?.state !== 'on') continue;
+      const a = st.attributes || {};
+      if (a.dynamics || (a.effect && !['none','off'].includes(String(a.effect).toLowerCase()))) continue;
+      const modes = a.supported_color_modes;
+      if (!Array.isArray(modes) || !modes.length) continue;
+      const slot = {id, brightness: Number.isInteger(a.brightness) && a.brightness >= 1 && a.brightness <= 255 ? a.brightness : null,
+        rgb: modes.some(m => SpatialLightColorCard.RGB_COLOR_MODES.has(m)), temp: modes.includes('color_temp'),
+        min: Number.isFinite(a.min_color_temp_kelvin) ? a.min_color_temp_kelvin : 1000,
+        max: Number.isFinite(a.max_color_temp_kelvin) ? a.max_color_temp_kelvin : 40000};
+      if (a.color_mode === 'color_temp' && slot.temp && Number.isInteger(a.color_temp_kelvin) &&
+          a.color_temp_kelvin >= slot.min && a.color_temp_kelvin <= slot.max) {
+        slot.color = {color_temp_kelvin:a.color_temp_kelvin};
+      } else if (SpatialLightColorCard.RGB_COLOR_MODES.has(a.color_mode) && slot.rgb &&
+          Array.isArray(a.rgb_color) && a.rgb_color.length === 3 &&
+          a.rgb_color.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+        slot.color = {rgb_color:[...a.rgb_color]};
+      } else continue;
+      slots.push(slot);
+    }
+    return slots;
+  }
+
+  _shuffleColorFits(slot, color) {
+    if ('rgb_color' in color) return slot.rgb;
+    return slot.temp && color.color_temp_kelvin >= slot.min && color.color_temp_kelvin <= slot.max;
+  }
+
+  _canSwapColors(a,b,ca=a.color,cb=b.color) {
+    return JSON.stringify(ca) !== JSON.stringify(cb) &&
+      this._shuffleColorFits(a,cb) && this._shuffleColorFits(b,ca);
+  }
+
+  _canShuffleSelectedColors(slots = this._getShuffleSlots()) {
+    return slots.some((a,i) => slots.slice(i+1).some(b => this._canSwapColors(a,b)));
+  }
+
+  _makeColorShufflePlan(slots, random=Math.random) {
+    // Random compatible swaps conserve the multiset of colors. Keep power and
+    // brightness attached to the fixture, not the shuffled color. Avoid a no-op.
+    const colors = slots.map(s => s.color);
+    const keys = colors.map(c => JSON.stringify(c));
+    for (let i=slots.length-1;i>0;i--) {
+      const compatible = [];
+      for (let j=0;j<i;j++) if (this._canSwapColors(slots[i],slots[j],colors[i],colors[j])) compatible.push(j);
+      if (compatible.length) {
+        const j = compatible[Math.floor(random()*compatible.length)];
+        [colors[i],colors[j]] = [colors[j],colors[i]];
+      }
+    }
+    if (colors.every((c,i) => JSON.stringify(c) === keys[i])) {
+      outer: for (let i=0;i<slots.length;i++) for (let j=i+1;j<slots.length;j++) {
+        if (this._canSwapColors(slots[i],slots[j],colors[i],colors[j])) {
+          [colors[i],colors[j]] = [colors[j],colors[i]];
+          break outer;
+        }
+      }
+    }
+    return slots.flatMap((s,i) => {
+      if (JSON.stringify(colors[i]) === keys[i]) return [];
+      return [{id:s.id, data:{...colors[i], ...(s.brightness === null ? {} : {brightness:s.brightness})}}];
+    });
+  }
+
+  static get COLOR_PALETTES() {
+    return [
+      {id:'golden-hour',name:'Golden hour',colors:['#ffb05e','#ffd6a0','#f0804f','#ffe1b5','#dc754e']},
+      {id:'rose-dusk',name:'Rose dusk',colors:['#e991af','#db688a','#fab99d','#b27bd5','#f6ced8']},
+      {id:'ocean',name:'Ocean',colors:['#4ba5ea','#36b6d5','#6bd9dc','#748fe7','#a3e3e4']},
+      {id:'aurora',name:'Aurora',colors:['#45d6b5','#9b82ed','#70b9ed','#77d6a1','#bf9bea']},
+      {id:'candlelight',name:'Candlelight',colors:['#ffb16b','#ffc989','#ffe0a7','#f4ab5b','#ffe9ca']},
+      {id:'lavender',name:'Lavender sky',colors:['#ad95eb','#e4b6ed','#8a94e4','#c0a4f1','#efc8cb']},
+      {id:'forest',name:'Forest',colors:['#89c99a','#b0d3a1','#5bb3a2','#d7dbac','#64af7a']},
+      {id:'blue-hour',name:'Blue hour',colors:['#7898ee','#7185d5','#9eb9f3','#9b91e3','#b9c9ec']}
+    ];
+  }
+
+  _makePalettePlan(slots,colors,random=Math.random) {
+    const eligible=slots.filter(s=>s.rgb),palette=[...new Set(colors.filter(c=>/^#[0-9a-f]{6}$/i.test(c)).map(c=>c.toLowerCase()))].map(c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)));
+    if(!eligible.length||!palette.length)return [];
+    // Balanced sampling, not independent random picks: every full cycle
+    // uses each color once. Randomize the order for the physical fixtures.
+    const assigned=[];
+    while(assigned.length<eligible.length){
+      const bag=palette.slice();
+      for(let i=bag.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[bag[i],bag[j]]=[bag[j],bag[i]];}
+      assigned.push(...bag);
+    }
+    assigned.length=eligible.length;
+    const same=(s,rgb)=>JSON.stringify(s.color?.rgb_color)===JSON.stringify(rgb);
+    if(eligible.every((s,i)=>same(s,assigned[i]))&&palette.length>1){
+      if(eligible.length===1)assigned[0]=palette.find(rgb=>!same(eligible[0],rgb))||assigned[0];
+      else outer:for(let i=0;i<assigned.length;i++)for(let j=i+1;j<assigned.length;j++)if(JSON.stringify(assigned[i])!==JSON.stringify(assigned[j])){
+        [assigned[i],assigned[j]]=[assigned[j],assigned[i]];break outer;
+      }
+    }
+    return eligible.flatMap((s,i)=>same(s,assigned[i])?[]:[{id:s.id,data:{rgb_color:assigned[i],...(s.brightness===null?{}:{brightness:s.brightness})}}]);
+  }
+
+  _renderShuffleContent() {
+    if(!this._config.shuffle_colors||!this._selectedLights.size)return '';
+    const slots=this._getShuffleSlots(),canShuffle=this._canShuffleSelectedColors(slots),canPalette=slots.filter(s=>s.rgb).length>=2;
+    if(slots.length<2)return '';
+    const shuffleTitle=canShuffle?'Redistribute existing colors among selected lights without changing power or brightness':'Select at least two lit lights with different compatible colors';
+    const shuffle='<button type="button" class="scene-tool shuffle-color-button" data-shuffle-colors '+(this._colorShuffleBusy||!canShuffle?'disabled ':'')+'title="'+shuffleTitle+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3c5 0 7 10 12 10h3M17 13l4 4-4 4M3 17h3c2 0 3-2 4-4M14 9c1-1 2-2 4-2h3M17 3l4 4-4 4"/></svg><span>Shuffle</span></button>';
+    const palettes=canPalette?'<button type="button" class="scene-tool" data-open-palettes '+(this._colorShuffleBusy?'disabled ':'')+'title="Apply a coordinated color palette to selected, lit color lights"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="4"/><circle cx="16" cy="8" r="4"/><circle cx="12" cy="15" r="4"/></svg><span>Palettes</span></button>':'';
+    return shuffle+palettes;
+  }
+
+  async _applyColorPlan(plan,kind,label) {
+    if(this._colorShuffleBusy||!plan.length)return false;
+    this._colorShuffleBusy=true;this._refreshGroupPresets();
+    try{
+      this._captureUndo(kind,plan.map(p=>p.id));
+      // Combine identical payloads, but never send group commands with
+      // a palette assignment: each explicitly verified leaf is targeted.
+      const batches=new Map();
+      for(const {id,data} of plan){
+        const key=JSON.stringify(data);if(!batches.has(key))batches.set(key,{data,ids:[]});batches.get(key).ids.push(id);
+      }
+      const results=await Promise.allSettled([...batches.values()].map(async ({data,ids})=>this._svc('light','turn_on',{entity_id:ids.length===1?ids[0]:ids,...data})));
+      if(results.some(r=>r.status==='rejected')){
+        const message=label+' could not be fully applied.';
+        this._announce(message);
+        if(typeof this.dispatchEvent==='function')this.dispatchEvent(new CustomEvent('hass-notification',{detail:{message},bubbles:true,composed:true}));
+        return false;
+      }
+      this._announceApplied(label,plan.map(p=>p.id));return true;
+    }finally{this._colorShuffleBusy=false;this._refreshGroupPresets();}
+  }
+
+  async _shuffleSelectedColors() {
+    if(this._colorShuffleBusy)return false;
+    return this._applyColorPlan(this._makeColorShufflePlan(this._getShuffleSlots()),'shuffle','Shuffled colors');
+  }
+
+  _openColorPalettes() {
+    if(this.shadowRoot?.querySelector('.scene-modal[open]')||this._colorShuffleBusy||!this._config.shuffle_colors||!this._selectedLights.size)return;
+    const slots=this._getShuffleSlots().filter(s=>s.rgb);
+    if(slots.length<2)return;
+    const selection=JSON.stringify([...this._selectedLights].sort());
+    const palettes=SpatialLightColorCard.COLOR_PALETTES;
+    const dialog=document.createElement('dialog');dialog.className='scene-modal palette-modal';dialog.setAttribute('aria-labelledby','scenePaletteTitle');
+    dialog.innerHTML='<div class="scene-modal-form"><div class="scene-modal-heading"><h3 id="scenePaletteTitle">Color palettes</h3><button type="button" class="scene-modal-close" aria-label="Close">×</button></div>'+
+      '<p>Give <strong>'+slots.length+' lit color lights</strong> a coordinated look. Brightness and off lights stay unchanged. Tap a palette to apply it, then use Shuffle to rearrange its colors.</p>'+
+      '<div class="palette-gallery">'+palettes.map(p=>{
+        const palette=p.colors.map(c=>({kind:'color',count:1,rgb:[1,3,5].map(i=>parseInt(c.slice(i,i+2),16))}));
+        return '<button type="button" class="scene-tile palette-tile" data-color-palette="'+p.id+'">'+this._scenePaletteHtml(palette,'Color palette')+'<span class="scene-tile-name">'+this._escapeHtml(p.name)+'</span></button>';
+      }).join('')+'</div></div>';
+    this.shadowRoot.append(dialog);
+    dialog.querySelector('.scene-modal-close').onclick=()=>dialog.close();
+    dialog.addEventListener('keydown',e=>e.stopPropagation());
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    dialog.querySelectorAll('[data-color-palette]').forEach(b=>b.onclick=()=>{
+      const palette=palettes.find(p=>p.id===b.dataset.colorPalette);
+      dialog.close();
+      if(!palette||selection!==JSON.stringify([...this._selectedLights].sort()))return;
+      const eligible=this._getShuffleSlots().filter(s=>s.rgb);
+      if(eligible.length<2)return;
+      this._applyColorPlan(this._makePalettePlan(eligible,palette.colors),'palette',palette.name);
+    });
+    try{dialog.showModal();}catch(_){dialog.remove();}
+  }
+
+
+  _normalizeSelectionScripts(raw) {
+    if(!Array.isArray(raw))return [];
+    return raw.slice(0,40).flatMap(v=>{
+      const p=typeof v==='string'?{script:v}:v;
+      if(!p||typeof p!=='object'||!/^script\.[a-z0-9_]+$/.test(p.script||''))return [];
+      return [{script:p.script,name:typeof p.name==='string'?p.name.slice(0,100):'',data:p.data&&typeof p.data==='object'&&!Array.isArray(p.data)?JSON.parse(JSON.stringify(p.data)):{}}];
+    });
+  }
+
+  _renderSelectionActions() {
+    const scripts=this._config.script_buttons||[];
+    if(!this._selectedLights.size)return {buttons:'',save:''};
+    const targets=this._getControlledEntities().filter(id=>this._isEntityAvailable(id));
+    const buttons=scripts.map((p,i)=>{
+      const label=this._escapeHtml(p.name||this._hass?.states?.[p.script]?.attributes?.friendly_name||p.script.split('.')[1]);
+      return '<button class="group-preset-button" type="button" data-selection-script="'+i+'" '+(targets.length?'':'disabled')+' title="Run script with selected entity IDs">'+label+'</button>';
+    }).join('');
+    const members=this._selectedSceneLightMembers();
+    const canSave=!!(members?.size&&[...members].every(id=>this._isEntityAvailable(id))&&this._hass?.callApi&&!this._savingScene);
+    const save=this._config.show_save_scene&&this._hass?.user?.is_admin!==false&&[...this._selectedLights].some(id=>id.startsWith('light.'))
+      ?'<button type="button" class="scene-tool scene-tool-save" data-save-light-scene '+(canSave?'':'disabled ')+'title="'+(canSave?'Save current states of '+members.size+' selected lights as a persistent Home Assistant scene':'Every selected light must be available and its membership known')+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Save scene</span></button>':'';
+    return {buttons,save};
+  }
+
+  async _runSelectionScript(index) {
+    const p=this._config.script_buttons?.[index];
+    if(!p||!this._selectedLights.size)return false;
+    const ids=this._getControlledEntities().filter(id=>this._isEntityAvailable(id));
+    if(!ids.length)return false;
+    // A script is arbitrary user automation. Do not advertise it as undoable.
+    try{await this._hass.callService('script',p.script.split('.')[1],{...p.data,entity_id:ids});return true;}
+    catch(err){this._announce('Script failed: '+String(err?.message||err));return false;}
+  }
+
+  _captureSceneStates() {
+    if(!this._selectedLights.size)return null;
+    const ids=this._selectedSceneLightMembers();
+    if(!ids?.size||![...ids].every(id=>this._isEntityAvailable(id)))return null;
+    const entities={};
+    for(const id of ids){
+      const snap=this._snapshotEntityState(id);
+      if(!snap||!['on','off'].includes(snap.state))return null;
+      const {data}=this._restorePayload(id,snap);
+      // Scene configuration contains state attributes, not service arguments.
+      // Preserve native colour mode; HA reproduces white from brightness.
+      const state={state:snap.state,...data};
+      if(snap.state==='on'&&snap.color_mode){
+        if(snap.color_mode==='white'){delete state.white;if(snap.brightness!=null)state.brightness=snap.brightness;state.color_mode='white';}
+        else if(['hs','rgb','xy','rgbw','rgbww','color_temp'].includes(snap.color_mode)){
+          const attr={hs:'hs_color',rgb:'rgb_color',xy:'xy_color',rgbw:'rgbw_color',rgbww:'rgbww_color',color_temp:'color_temp_kelvin'}[snap.color_mode];
+          if(state[attr]!=null)state.color_mode=snap.color_mode;
+          else if(state.rgb_color)state.color_mode='rgb';
+        }else if(['brightness','onoff'].includes(snap.color_mode))state.color_mode=snap.color_mode;
+      }
+      entities[id]=state;
+    }
+    return entities;
+  }
+
+  _closeSceneDialog() {
+    const dialog=this.shadowRoot?.querySelector('.scene-modal[open]');
+    if(dialog)dialog.close();
+  }
+
+  _askSceneName(entities) {
+    const count=Object.keys(entities).length;
+    if(!this.shadowRoot||typeof document==='undefined'||typeof HTMLDialogElement==='undefined')return Promise.resolve(window.prompt('Save '+count+' lights as a Home Assistant scene:','')?.trim()||null);
+    if(this.shadowRoot.querySelector('.scene-modal[open]'))return Promise.resolve(null);
+    const dialog=document.createElement('dialog');dialog.className='scene-modal';dialog.setAttribute('aria-labelledby','sceneSaveTitle');
+    dialog.innerHTML='<form class="scene-modal-form"><div class="scene-modal-heading"><h3 id="sceneSaveTitle">Save scene</h3><button type="button" class="scene-modal-close" aria-label="Close">×</button></div>'+
+      this._scenePaletteHtml(this._scenePalette(entities),'Current captured light states')+
+      '<p>Save the current look of <strong>'+count+' selected '+(count===1?'light':'lights')+'</strong>. Other lights won’t be changed.</p><label for="sceneName">Scene name</label><input id="sceneName" name="name" type="text" maxlength="120" placeholder="e.g. Movie night" autocomplete="off" required>'+
+      '<div class="scene-modal-actions"><button type="button" data-scene-cancel>Cancel</button><button type="submit" data-scene-confirm class="scene-primary" disabled>Save scene</button></div></form>';
+    this.shadowRoot.append(dialog);
+    const input=dialog.querySelector('#sceneName'),confirm=dialog.querySelector('[data-scene-confirm]');
+    return new Promise(resolve=>{
+      let name=null;
+      input.oninput=()=>confirm.disabled=!input.value.trim();
+      dialog.querySelector('form').onsubmit=e=>{e.preventDefault();name=input.value.trim();if(name)dialog.close();};
+      dialog.querySelectorAll('.scene-modal-close,[data-scene-cancel]').forEach(b=>b.onclick=()=>dialog.close());
+      dialog.addEventListener('keydown',e=>e.stopPropagation());
+      dialog.addEventListener('close',()=>{dialog.remove();resolve(name);},{once:true});
+      try{dialog.showModal();input.focus();}
+      catch(_){dialog.remove();resolve(window.prompt('Save '+count+' lights as a Home Assistant scene:','')?.trim()||null);}
+    });
+  }
+
+  async _saveSelectionScene() {
+    if(this._savingScene||this._config.show_save_scene===false||this._hass?.user?.is_admin===false||this.shadowRoot?.querySelector('.scene-modal[open]'))return false;
+    const entities=this._captureSceneStates();
+    if(!entities||!this._hass?.callApi){this._announce('Cannot save this selection as a scene');return false;}
+    const name=await this._askSceneName(entities);
+    if(!name||this._hass?.user?.is_admin===false||this._config.show_save_scene===false)return false;
+    // Unique config id, not the entity ID; this is the API used by HA's
+    // scene editor. Never overwrite an existing scene implicitly.
+    const id=typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'?crypto.randomUUID().replaceAll('-',''):Date.now().toString(36)+Math.random().toString(36).slice(2);
+    this._savingScene=true;
+    if(this.shadowRoot)this._refreshGroupPresets();
+    try{
+      await this._hass.callApi('POST','config/scene/config/'+id,{id,name,entities});
+      this._rememberSavedScenePreview(id,entities);
+      const message='Saved scene: '+name+' ('+Object.keys(entities).length+' lights)';
+      this._announce(message);
+      if(typeof this.dispatchEvent==='function')this.dispatchEvent(new CustomEvent('hass-notification',{detail:{message},bubbles:true,composed:true}));
+      return true;
+    }catch(err){this._announce('Scene not saved: '+String(err?.message||err));window.alert('Home Assistant could not save the scene. Scene editing permission and scenes.yaml configuration are required.');return false;}
+    finally{this._savingScene=false;if(this.shadowRoot)this._refreshGroupPresets();}
+  }
+
+  _renderGroupPresetContent() {
+    return (this._config.group_presets||[]).map((p,i)=>({p,i})).filter(({p})=>this._groupPresetMatches(p)).map(({p,i})=>
+      this._sceneTile({key:'preset:'+i,attrs:'data-group-preset="'+i+'"',name:p.name,detail:'Combination · '+Object.keys(p.states).length+' lights',
+        available:this._groupPresetAvailable(p),preview:{palette:this._scenePalette(p.states),source:'Saved combination colors'}})).join('');
+  }
+
+  _patchSceneButtons(parent,html) {
+    if(parent._content===html)return;
+    const template=document.createElement('template');template.innerHTML=html;
+    const key=el=>el.getAttribute('data-scene-key')||[...el.attributes].filter(a=>/^data-(save-light-scene|shuffle-colors|open-palettes|selection-script)$/.test(a.name)).map(a=>a.name+':'+a.value).join('|');
+    const old=new Map([...parent.children].map(el=>[key(el),el]));
+    let at=parent.firstElementChild;
+    for(const next of [...template.content.children]){
+      const k=key(next),prior=old.get(k);
+      if(prior){
+        old.delete(k);
+        for(const a of [...prior.attributes])if(!next.hasAttribute(a.name))prior.removeAttribute(a.name);
+        for(const a of next.attributes)if(prior.getAttribute(a.name)!==a.value)prior.setAttribute(a.name,a.value);
+        if(prior.innerHTML!==next.innerHTML)prior.innerHTML=next.innerHTML;
+        if(prior!==at)parent.insertBefore(prior,at);
+        at=prior.nextElementSibling;
+      }else{parent.insertBefore(next,at);at=next.nextElementSibling;}
+    }
+    old.forEach(el=>el.remove());parent._content=html;
+  }
+
+  _refreshGroupPresets() {
+    const area=this.shadowRoot?.querySelector('.group-preset-area');
+    if(!area)return;
+    const tiles=this._renderMatchingSceneContent()+this._renderGroupPresetContent();
+    const {buttons,save}=this._renderSelectionActions(),tools=this._renderShuffleContent()+save;
+    if(!area.querySelector('.scene-strip-header')){
+      area.innerHTML='<div class="scene-strip-header"><strong class="scene-strip-title">Scenes</strong><div class="scene-tools"></div></div><div class="scene-rail" role="group" aria-label="Scenes and combinations for selected lights" tabindex="0"></div><div class="scene-scripts" role="group" aria-label="Selection scripts"></div>';
+      area.querySelector('.scene-rail').addEventListener('scroll',()=>this._scheduleScenePreviews(),{passive:true});
+    }
+    const rail=area.querySelector('.scene-rail'),toolbar=area.querySelector('.scene-tools'),scripts=area.querySelector('.scene-scripts'),header=area.querySelector('.scene-strip-header');
+    const selectionKey=JSON.stringify([...this._selectedLights].sort());
+    if(area._selectionKey!==selectionKey){area._selectionKey=selectionKey;rail.scrollLeft=0;}
+    const scroll=rail.scrollLeft,changed=rail._content!==tiles;
+    this._patchSceneButtons(rail,tiles);this._patchSceneButtons(toolbar,tools);this._patchSceneButtons(scripts,buttons);
+    if(changed)rail.scrollLeft=scroll;
+    rail.hidden=!tiles;scripts.hidden=!buttons;header.hidden=!tiles&&!tools;
+    area.querySelector('.scene-strip-title').textContent=tiles?'Scenes':save?'Scenes':'Colors';
+    toolbar.hidden=!tools;
+    area.hidden=!tiles&&!tools&&!buttons;
+    if(!area.hidden&&tiles&&(changed||!this._scenePreviewLastScan||Date.now()-this._scenePreviewLastScan>60000))this._scheduleScenePreviews();
+  }
+
+  async _applyGroupPreset(index) {
+    const preset = this._config.group_presets?.[index];
+    if (!preset || !this._groupPresetMatches(preset) || !this._groupPresetAvailable(preset)) return false;
+    // Per-entity payloads, batched only when identical. No implicit group expansion.
+    const batches = new Map();
+    for (const [id,{state,...data}] of Object.entries(preset.states)) {
+      const service = state === 'off' ? 'turn_off' : 'turn_on';
+      const key = JSON.stringify([service,data]);
+      if (!batches.has(key)) batches.set(key,{service,data,ids:[]});
+      batches.get(key).ids.push(id);
+    }
+    this._captureUndo('combination',Object.keys(preset.states));
+    const results = await Promise.allSettled([...batches.values()].map(async ({service,data,ids}) =>
+      this._svc('light',service,{...data,entity_id:ids})));
+    if (results.some(r => r.status === 'rejected')) {
+      this._announce('Combination partially or completely failed: '+preset.name);
+      console.warn('[spatial-light-card] combination failed',results.filter(r => r.status === 'rejected'));
+      return false;
+    }
+    this._announceApplied(preset.name,Object.keys(preset.states));
+    return true;
+  }
+
   _renderPresetsContent(forBelow = false) {
     const colorHtml = this._renderColorPresets();
     const tempHtml = this._renderTemperaturePresets();
@@ -7491,6 +9560,70 @@ class SpatialLightColorCard extends HTMLElement {
     this._updateSliderVisual(this._els.brightnessSlider);
     this._pendingBrightness = val;
   }
+
+  _relativeBrightnessTargets(controlled) {
+    const leaves=this._expandLightMembers(controlled.filter(id=>id.startsWith('light.')));
+    return leaves?[...leaves].filter(id=>this._getServiceTargets([id],'brightness').length):[];
+  }
+
+  static scaleBrightnessRatios(levels,target) {
+    if(!levels.length)return [];
+    const max=Math.max(1,...levels);
+    return levels.map(v=>target===0?0:Math.max(1,Math.min(255,Math.round(v*target/max))));
+  }
+
+  _relativeBrightnessLevels(ids) {
+    const key=JSON.stringify(ids.slice().sort());
+    this._lastRelativeLevels ||= new Map();
+    const read=id=>{
+      const st=this._hass?.states?.[id],b=st?.attributes?.brightness;
+      if(st?.state==='on'&&Number.isFinite(b)&&b>0){this._lastRelativeLevels.set(id,b);return b;}
+      return this._lastRelativeLevels.get(id)||(Number.isFinite(b)&&b>0?b:255);
+    };
+    const now=Date.now(),prior=this._relativeBrightnessBasis;
+    if(prior?.key===key&&now-prior.at<1200)return ids.map(id=>prior.levels[id]);
+    const levels=Object.fromEntries(ids.map(id=>[id,read(id)]));
+    this._relativeBrightnessBasis={key,levels,at:now};
+    return ids.map(id=>levels[id]);
+  }
+
+  _applyRelativeBrightness(controlled,b) {
+    const ids=this._relativeBrightnessTargets(controlled);
+    if(!ids.length){this._announce('Cannot verify the individual lights in this group');return;}
+    const levels=this._relativeBrightnessLevels(ids),scaled=SpatialLightColorCard.scaleBrightnessRatios(levels,b);
+    this._relativeBrightnessBasis.at=Date.now();
+    this._captureUndo('brightness',ids);
+    const groups=new Map();
+    ids.forEach((id,i)=>{const v=scaled[i];if(!groups.has(v))groups.set(v,[]);groups.get(v).push(id);});
+    for(const [brightness,targets] of groups){
+      const plan=this._planGroupedDispatch(targets,'brightness');
+      for(const id of plan.groups)this._svc('light',brightness?'turn_on':'turn_off',brightness?{entity_id:id,brightness}:{entity_id:id}).catch(console.warn);
+      if(plan.uncovered.length)this._svc('light',brightness?'turn_on':'turn_off',brightness?{entity_id:plan.uncovered,brightness}:{entity_id:plan.uncovered}).catch(console.warn);
+    }
+    // Only explain the surprising outcome when it actually occurs, once
+    // per card instance. Use HA's native transient toast; no layout changes.
+    if(b>=254&&scaled.some(v=>v<254)&&!this._relativeBrightnessHintShown){
+      this._relativeBrightnessHintShown=true;
+      const message='Relative brightness: the brightest light is at 100%; others stay proportionally dimmer.';
+      this.dispatchEvent(new CustomEvent('hass-notification',{detail:{message},bubbles:true,composed:true}));
+      this._announce(message);
+    }
+  }
+
+  _updateRelativeBrightnessHint(controlled) {
+    const slider=this._els.brightnessSlider,value=this._els.brightnessValue;
+    if(!slider)return;
+    const relative=this._config.relative_brightness&&this._relativeBrightnessTargets(controlled).length>1;
+    const hint=relative?'Relative brightness: 100% means the brightest light; others keep their relative levels.':'';
+    for(const el of [slider,value]){
+      if(!el)continue;
+      if(hint){if(el.title!==hint)el.title=hint;}
+      else if(el.hasAttribute('title'))el.removeAttribute('title');
+    }
+    if(hint){if(slider.getAttribute('aria-description')!==hint)slider.setAttribute('aria-description',hint);}
+    else slider.removeAttribute('aria-description');
+  }
+
   _handleBrightnessChange() {
     if (this._pendingBrightness == null) return;
     if (this._els.brightnessSlider && this._els.brightnessSlider.dataset.ignoreChange === 'true') {
@@ -7502,6 +9635,7 @@ class SpatialLightColorCard extends HTMLElement {
 
     const b = this._pendingBrightness;
     this._pendingBrightness = null;
+    if(this._config.relative_brightness){this._applyRelativeBrightness(controlled,b);return;}
     this._captureUndo('brightness', controlled);
     const plan = this._planGroupedDispatch(controlled, 'brightness');
     for (const groupId of plan.groups) {
@@ -7812,9 +9946,11 @@ class SpatialLightColorCard extends HTMLElement {
     const opacity = gc.scale_with_brightness ? gc.intensity * Math.max(ratio, 0.05) : gc.intensity;
     const { r, g, b } = rgb;
 
-    // Reset shape-specific properties
+    // Reset shape-specific properties, including the previous wall mask.
     glowEl.style.clipPath = '';
     glowEl.style.borderRadius = '';
+    glowEl.style.maskImage='';glowEl.style.webkitMaskImage='';
+    glowEl.style.maskComposite='';glowEl.style.webkitMaskComposite='';
 
     switch (gc.shape) {
       case 'round': {
@@ -8000,7 +10136,7 @@ class SpatialLightColorCard extends HTMLElement {
    * every brightness/color state update.
    */
   _applyWallShadows(glowEl, entityId, gc, canvasRect) {
-    const walls = this._config.glow_walls;
+    const walls = this._getEffectiveGlowWalls();
     if (!walls || walls.length === 0 || !canvasRect) {
       return;
     }
@@ -8113,14 +10249,562 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** Update glows for all light elements. Called from updateLights(). */
+
+  static sharedFalloff(t,gc) {
+    if(t<0||t>=1)return 0;
+    if(gc.gradient_stops?.length>=2){
+      const stops=gc.gradient_stops,v=t*100;
+      if(v<=stops[0][0])return stops[0][1];
+      for(let i=1;i<stops.length;i++)if(v<=stops[i][0]){
+        const a=stops[i-1],b=stops[i],f=(v-a[0])/Math.max(.00001,b[0]-a[0]);
+        return a[1]+(b[1]-a[1])*f;
+      }
+      return stops.at(-1)[1];
+    }
+    const x=1-t;
+    if(gc.falloff==='uniform')return 1;
+    if(gc.falloff==='linear')return x;
+    if(gc.falloff==='sharp')return x>.15?1:0;
+    if(gc.falloff==='exponential')return x*x*x;
+    return x*x*(3-2*x);
+  }
+
+  _sharedGlowWeight(dx,dy,gc,length,cos,sin) {
+    const x=dx*cos+dy*sin,y=-dx*sin+dy*cos,w=Math.max(1,gc.width/2);
+    let t;
+    if(gc.shape==='round')t=Math.hypot(dx,dy)/w;
+    else if(gc.shape==='oval')t=Math.hypot(x/w,y/Math.max(1,length/2));
+    else if(gc.shape==='custom'){
+      const angle=(Math.atan2(x,y)*180/Math.PI+360)%360;
+      const r=gc.custom_shape?.length>=3?this._interpolateCustomRadius(gc.custom_shape,angle):1;
+      t=Math.hypot(x,y)/(w*Math.max(.001,r));
+    }else{
+      if(y<0||y>length)return 0;
+      const spread=gc.shape==='beam'?Math.min(gc.spread,1.15):gc.shape==='spotlight'?Math.max(gc.spread,2):gc.spread;
+      const start=gc.shape==='semicone'?(gc.start_width||.35):gc.start_width||0;
+      const near=gc.shape==='bar'?1:Math.min(1,1/Math.max(1,spread)+start*(1-1/Math.max(1,spread)));
+      const half=w*(near+(1-near)*y/length);
+      if(Math.abs(x)>half)return 0;
+      t=gc.shape==='bar'?y/length:Math.hypot(x/w,y/length);
+      const edge=gc.edge_softness>0?Math.min(1,(1-Math.abs(x)/half)/Math.max(.01,gc.edge_softness)):1;
+      return SpatialLightColorCard.sharedFalloff(t,gc)*edge;
+    }
+    return SpatialLightColorCard.sharedFalloff(t,gc);
+  }
+
+
+  // Each wall casts the wedge between its endpoint rays, beyond its line.
+  // Intersect those half-planes with each raster row to mark a single span.
+  // This avoids testing every pixel against every wall; the exact ray
+  // predicate is retained for span endpoints (including grazing rays).
+  static sharedWallOcclusion(px,py,cols,rows,cw,ch,walls) {
+    const stride=cols+1,diff=new Int32Array(stride*rows),sx=cw/cols,sy=ch/rows;
+    const ray=SpatialLightColorCard.prototype._isRayBlockedBySegment;
+    for(const w of walls){
+      let ax=w.x1-px,ay=w.y1-py,bx=w.x2-px,by=w.y2-py;
+      let cross=ax*by-ay*bx;
+      if(Math.abs(cross)<1e-10)continue;
+      if(cross<0){[ax,bx]=[bx,ax];[ay,by]=[by,ay];cross=-cross;}
+      const dx=bx-ax,dy=by-ay;
+      for(let row=0;row<rows;row++){
+        const y=(row+.5)*sy-py;
+        let lo=-Infinity,hi=Infinity,valid=true;
+        const bound=(a,b,strict=false)=>{
+          if(!valid)return;
+          if(Math.abs(a)<1e-12){if(strict?!(0>b):0<b-1e-10)valid=false;return;}
+          const x=b/a;
+          if(a>0)lo=Math.max(lo,x);else hi=Math.min(hi,x);
+        };
+        bound(-ay,-ax*y);bound(by,bx*y);
+        // Match the original ray test's 0.005<t<0.995 interval.
+        bound(dy,cross/.995+dx*y,true);
+        bound(-dy,-cross/.005-dx*y,true);
+        if(!valid||lo>hi)continue;
+        let l=Math.max(0,Math.ceil((lo+px)/sx-.5-1e-9)),r=Math.min(cols-1,Math.floor((hi+px)/sx-.5+1e-9));
+        if(l>r)continue;
+        const blocked=i=>ray(px,py,(i+.5)*sx,(row+.5)*sy,w.x1,w.y1,w.x2,w.y2);
+        while(l<=r&&!blocked(l))l++;
+        while(r>=l&&!blocked(r))r--;
+        if(l<=r){diff[row*stride+l]++;diff[row*stride+r+1]--;}
+      }
+    }
+    const result=new Uint8Array(cols*rows);
+    for(let y=0;y<rows;y++){let n=0;for(let x=0;x<cols;x++){n+=diff[y*stride+x];result[y*cols+x]=n>0?1:0;}}
+    return result;
+  }
+
+  _sharedMask(id,px,py,gc,length,cols,rows,cw,ch,walls) {
+    this._sharedFieldMasks ||= new Map();
+    const key=JSON.stringify([id,px,py,gc.shape,gc.width,length,gc.direction,gc.spread,gc.start_width,gc.edge_softness,gc.falloff,gc.gradient_stops,gc.custom_shape,cols,rows,cw,ch,this._wallConfigVersion]);
+    const slot=JSON.stringify([id,cols,rows]);
+    const prior=this._sharedFieldMasks.get(slot);
+    if(prior?.key===key){
+      // Refresh recency so a seldom-used mask cannot evict active fixtures.
+      this._sharedFieldMasks.delete(slot);this._sharedFieldMasks.set(slot,prior);
+      return prior.mask;
+    }
+    const reach=Math.max(gc.width*1.5,length*1.5,1),sx=cw/cols,sy=ch/rows;
+    const relevant=walls.map(w=>({x1:w.x1*cw/100,y1:w.y1*ch/100,x2:w.x2*cw/100,y2:w.y2*ch/100})).filter(w=>
+      !(Math.max(w.x1,w.x2)<px-reach||Math.min(w.x1,w.x2)>px+reach||Math.max(w.y1,w.y2)<py-reach||Math.min(w.y1,w.y2)>py+reach));
+    const occlusion=relevant.length?SpatialLightColorCard.sharedWallOcclusion(px,py,cols,rows,cw,ch,relevant):null;
+    const minX=Math.max(0,Math.floor((px-reach)/sx)),maxX=Math.min(cols-1,Math.ceil((px+reach)/sx));
+    const minY=Math.max(0,Math.floor((py-reach)/sy)),maxY=Math.min(rows-1,Math.ceil((py+reach)/sy));
+    const angle=gc.direction*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
+    const sorted={...gc,gradient_stops:gc.gradient_stops?.slice().sort((a,b)=>a[0]-b[0]),custom_shape:gc.custom_shape?.slice().sort((a,b)=>a[0]-b[0])};
+    // Store only the illuminated bounding rectangle, not a full-plan
+    // Float32 raster per fixture. The weights and occlusion are unchanged.
+    const stride=Math.max(0,maxX-minX+1),temp=new Float32Array(stride*Math.max(0,maxY-minY+1));
+    let x0=cols,y0=rows,x1=-1,y1=-1;
+    for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++){
+      const cx=(x+.5)*sx,cy=(y+.5)*sy,weight=this._sharedGlowWeight(cx-px,cy-py,sorted,length,cos,sin);
+      if(weight<=0||occlusion?.[y*cols+x])continue;
+      temp[(y-minY)*stride+x-minX]=weight;
+      x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+    }
+    const width=Math.max(0,x1-x0+1),height=Math.max(0,y1-y0+1),data=new Float32Array(width*height);
+    for(let y=0;y<height;y++){
+      const start=(y+y0-minY)*stride+x0-minX;
+      data.set(temp.subarray(start,start+width),y*width);
+    }
+    const mask={x:x0,y:y0,width,height,data,key};
+    // Byte-bounded cache, rather than 128 full-screen rasters (which
+    // could reach 200 MiB at 640px square). Keep more small masks.
+    this._sharedFieldMasks.delete(slot);
+    let bytes=0;for(const v of this._sharedFieldMasks.values())bytes+=v.mask.data.byteLength;
+    const limit=32*1024*1024;
+    while(this._sharedFieldMasks.size&&(this._sharedFieldMasks.size>=512||bytes+data.byteLength>limit)){
+      const first=this._sharedFieldMasks.keys().next().value;
+      bytes-=this._sharedFieldMasks.get(first).mask.data.byteLength;this._sharedFieldMasks.delete(first);
+    }
+    this._sharedFieldMasks.set(slot,{key,mask});
+    return mask;
+  }
+
+  static linearLightChannel(v) {
+    v=Math.max(0,Math.min(255,v))/255;
+    return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);
+  }
+
+  static encodeSharedChannel(v) {
+    const t=1-Math.exp(-Math.max(0,v));return t<=.0031308?12.92*t:1.055*Math.pow(t,1/2.4)-.055;
+  }
+
+  static writeSharedFieldPixel(out,offset,r,g,b) {
+    if(r===0&&g===0&&b===0){out[offset]=out[offset+1]=out[offset+2]=out[offset+3]=0;return;}
+    const encode=SpatialLightColorCard.encodeSharedChannel;
+    const red=encode(r),green=encode(g),blue=encode(b),alpha=Math.max(red,green,blue);
+    if(alpha>0){
+      out[offset]=Math.round(255*red/alpha);out[offset+1]=Math.round(255*green/alpha);
+      out[offset+2]=Math.round(255*blue/alpha);out[offset+3]=Math.round(255*alpha);
+    }else out[offset]=out[offset+1]=out[offset+2]=out[offset+3]=0;
+  }
+
+  static sharedFieldPixel(r,g,b) {
+    const pixel=new Uint8ClampedArray(4);
+    SpatialLightColorCard.writeSharedFieldPixel(pixel,0,r,g,b);
+    return Array.from(pixel);
+  }
+
+  static accumulateSharedMask(sums,cols,mask,r,g,b) {
+    const {x,y,width,height,data}=mask;
+    for(let row=0;row<height;row++){
+      let k=3*((y+row)*cols+x),i=row*width;
+      for(let col=0;col<width;col++,k+=3,i++){
+        const weight=data[i];
+        if(weight>0){sums[k]+=r*weight;sums[k+1]+=g*weight;sums[k+2]+=b*weight;}
+      }
+    }
+  }
+
+  // Recompose only rows touched by changed lights, retaining canonical
+  // accumulation order. Unlike repeated +/- deltas, this cannot drift.
+  _composeSharedFrame(frame,buffers) {
+    const {cols,rows,cw,ch,walls,sources,version}=frame;
+    const geometryKey=JSON.stringify([cols,rows,cw,ch,version]);
+    const full=!buffers||buffers.geometryKey!==geometryKey;
+    if(full)buffers={geometryKey,cols,rows,sums:new Float32Array(cols*rows*3),pixels:new Uint8ClampedArray(cols*rows*4),entries:new Map()};
+    const {sums,pixels}=buffers,prior=buffers.entries,next=new Map();
+    const left=new Int32Array(rows).fill(cols),right=new Int32Array(rows).fill(-1);
+    let minY=rows,maxY=-1,minX=cols,maxX=-1;
+    const mark=b=>{
+      if(!b?.width||!b.height)return;
+      const l=b.x,r=b.x+b.width-1,t=b.y,end=b.y+b.height-1;
+      minX=Math.min(minX,l);maxX=Math.max(maxX,r);minY=Math.min(minY,t);maxY=Math.max(maxY,end);
+      for(let y=t;y<=end;y++){left[y]=Math.min(left[y],l);right[y]=Math.max(right[y],r);}
+    };
+    if(full)mark({x:0,y:0,width:cols,height:rows});
+    const getMask=s=>this._sharedMask(s.id,s.px,s.py,s.gc,s.length,cols,rows,cw,ch,walls);
+    for(const s of sources){
+      const old=prior.get(s.id),key=JSON.stringify(s);
+      if(old?.key===key){next.set(s.id,old);continue;}
+      const m=getMask(s),bounds={x:m.x,y:m.y,width:m.width,height:m.height};
+      mark(old?.bounds);mark(bounds);
+      next.set(s.id,{key,bounds});
+    }
+    for(const [id,old] of prior)if(!next.has(id))mark(old.bounds);
+    // If the caller actually changes accumulation order, all overlapping
+    // pixels may round differently. Normal HA updates preserve this order.
+    const oldOrder=[...prior.keys()].filter(id=>next.has(id)),newOrder=[...next.keys()].filter(id=>prior.has(id));
+    if(oldOrder.some((id,i)=>id!==newOrder[i]))mark({x:0,y:0,width:cols,height:rows});
+    buffers.entries=next;
+    if(maxY<minY)return {buffers,dirty:null};
+    for(let y=minY;y<=maxY;y++)if(right[y]>=left[y])sums.fill(0,3*(y*cols+left[y]),3*(y*cols+right[y]+1));
+    // Do not retain masks separately from the byte-bounded cache.
+    for(const s of sources){
+      const b=next.get(s.id).bounds;
+      if(!b.width||!b.height||b.y>maxY||b.y+b.height<=minY||b.x>maxX||b.x+b.width<=minX)continue;
+      let intersects=false;
+      for(let y=Math.max(b.y,minY);y<=Math.min(b.y+b.height-1,maxY);y++)if(left[y]<b.x+b.width&&right[y]>=b.x){intersects=true;break;}
+      if(!intersects)continue;
+      const {x,y,width,height,data}=getMask(s);
+      const r=SpatialLightColorCard.linearLightChannel(s.rgb.r)*s.strength,g=SpatialLightColorCard.linearLightChannel(s.rgb.g)*s.strength,blue=SpatialLightColorCard.linearLightChannel(s.rgb.b)*s.strength;
+      for(let row=Math.max(y,minY);row<=Math.min(y+height-1,maxY);row++){
+        const l=Math.max(x,left[row]),end=Math.min(x+width-1,right[row]);
+        let k=3*(row*cols+l),i=(row-y)*width+l-x;
+        for(let col=l;col<=end;col++,k+=3,i++){const t=data[i];if(t>0){sums[k]+=r*t;sums[k+1]+=g*t;sums[k+2]+=blue*t;}}
+      }
+    }
+    let pixelsUpdated=0;
+    for(let y=minY;y<=maxY;y++)for(let x=left[y];x<=right[y];x++){
+      const i=y*cols+x,k=i*3;
+      SpatialLightColorCard.writeSharedFieldPixel(pixels,i*4,sums[k],sums[k+1],sums[k+2]);pixelsUpdated++;
+    }
+    return {buffers,dirty:{x:minX,y:minY,width:maxX-minX+1,height:maxY-minY+1,pixelsUpdated}};
+  }
+
+  _scheduleSharedLightField() {
+    if(this._sharedFieldRaf!=null)return;
+    this._sharedFieldRaf=requestAnimationFrame(()=>{
+      this._sharedFieldRaf=null;
+      this._drawSharedLightField();
+    });
+  }
+
+  static sharedRasterResolution(configured,adaptive,active) {
+    return adaptive&&active&&configured>=192?Math.max(96,Math.min(256,Math.round(configured*.65))):configured;
+  }
+
+  _sharedGestureActive() {
+    return !!(this._colorWheelActive||this._largeWheelGesture||this._activeSliderGesture);
+  }
+
+  _sharedQualityResolution() {
+    const target=this._config.shared_field_resolution||192,active=this._sharedGestureActive();
+    const result=SpatialLightColorCard.sharedRasterResolution(target,this._config.shared_field_adaptive!==false,active);
+    if(result!==target&&this._sharedQualityTimer==null){
+      // A final full-resolution draw is guaranteed even if HA sends no
+      // further state events after the pointer is released or cancelled.
+      this._sharedQualityTimer=setTimeout(()=>{
+        this._sharedQualityTimer=null;
+        if(this.isConnected)this._scheduleSharedLightField();
+      },180);
+    }
+    return result;
+  }
+
+  static sharedWorkerSource() {
+    // Single source of truth: the worker runs the same tested mask solver
+    // and compositor, without importing the HA custom element or DOM.
+    const statics=['sharedFalloff','sharedWallOcclusion','linearLightChannel','encodeSharedChannel','writeSharedFieldPixel'];
+    const methods=['_isRayBlockedBySegment','_interpolateCustomRadius','_sharedGlowWeight','_sharedMask','_composeSharedFrame'];
+    return 'class SpatialLightColorCard {\n'+statics.map(name=>'static '+this[name].toString()).concat(methods.map(name=>this.prototype[name].toString())).join('\n')+'\n}\n'+
+      'const core=new SpatialLightColorCard();let buffers=null;self.onmessage=e=>{const {seq,frame}=e.data;try{if(core._wallConfigVersion!==frame.version){core._sharedFieldMasks?.clear();core._wallConfigVersion=frame.version;}const result=core._composeSharedFrame(frame,buffers);buffers=result.buffers;const pixels=buffers.pixels.slice();self.postMessage({seq,pixels,cols:frame.cols,rows:frame.rows},[pixels.buffer]);}catch(err){self.postMessage({seq,error:String(err?.message||err)});}};';
+  }
+
+  _stopSharedWorker() {
+    if(this._sharedWorkerTimeout!=null)clearTimeout(this._sharedWorkerTimeout);
+    this._sharedWorkerTimeout=null;
+    this._sharedWorkerRequestSurface=null;
+    this._sharedWorker?.terminate();this._sharedWorker=null;
+    this._sharedWorkerFlight=null;this._sharedWorkerPending=null;this._sharedWorkerRequestKey=null;
+  }
+
+  _failSharedWorker(error) {
+    this._stopSharedWorker();this._sharedWorkerFailed=true;
+    this._sharedFieldLastKey=null;
+    console.warn('[spatial-light-card] Shared worker unavailable; using CPU:',error);
+    if(this.isConnected)this._scheduleSharedLightField();
+  }
+
+  _startSharedWorker() {
+    if(this._sharedWorker)return true;
+    if(this._sharedWorkerFailed)return false;
+    let url;
+    try{
+      url=URL.createObjectURL(new Blob([SpatialLightColorCard.sharedWorkerSource()],{type:'application/javascript'}));
+      const worker=new Worker(url);this._sharedWorker=worker;
+      worker.onerror=e=>{if(this._sharedWorker!==worker)return;e.preventDefault();this._failSharedWorker(e.message||'worker error');};
+      worker.onmessageerror=()=>{if(this._sharedWorker===worker)this._failSharedWorker('worker message error');};
+      worker.onmessage=e=>{
+        if(this._sharedWorker!==worker)return;
+        const result=e.data,job=this._sharedWorkerFlight;
+        if(!job||result.seq!==job.seq)return;
+        clearTimeout(this._sharedWorkerTimeout);this._sharedWorkerTimeout=null;this._sharedWorkerFlight=null;
+        if(result.error){this._failSharedWorker(result.error);return;}
+        if(job.surface.isConnected&&this.isConnected){
+          try{
+            const {surface}=job,{cols,rows,pixels}=result;
+            if(surface.width!==cols)surface.width=cols;
+            if(surface.height!==rows)surface.height=rows;
+            surface.getContext('2d').putImageData(new ImageData(pixels,cols,rows),0,0);
+            this._sharedFieldSurface=surface;this._sharedFieldLastKey=job.key;
+            this._sharedFieldActiveBackend='worker';
+          }catch(err){this._failSharedWorker(err);return;}
+        }
+        const pending=this._sharedWorkerPending;this._sharedWorkerPending=null;
+        if(pending)this._sendSharedWorker(pending);
+      };
+      return true;
+    }catch(err){this._failSharedWorker(err);return false;}
+    finally{if(url)URL.revokeObjectURL(url);}
+  }
+
+  _sendSharedWorker(job) {
+    const worker=this._sharedWorker;if(!worker)return;
+    job.seq=(this._sharedWorkerSeq||0)+1;this._sharedWorkerSeq=job.seq;
+    this._sharedWorkerFlight=job;
+    try{
+      worker.postMessage({seq:job.seq,frame:job.frame});
+      this._sharedWorkerTimeout=setTimeout(()=>{if(this._sharedWorkerFlight===job)this._failSharedWorker('render timed out');},10000);
+    }catch(err){this._failSharedWorker(err);}
+  }
+
+  _queueSharedWorker(frame,surface,key) {
+    if(!this._startSharedWorker())return false;
+    if(this._sharedWorkerRequestKey===key&&this._sharedWorkerRequestSurface===surface)return true;
+    this._sharedWorkerRequestKey=key;this._sharedWorkerRequestSurface=surface;
+    const job={frame,surface,key};
+    // At most one in-flight and one latest pending frame. Never build an
+    // unbounded queue while dragging on a slower phone.
+    if(this._sharedWorkerFlight)this._sharedWorkerPending=job;
+    else this._sendSharedWorker(job);
+    return true;
+  }
+
+  // WebGL uses the exact same CPU-generated visibility masks, uploaded
+  // once per geometry variant. Float blending and tone mapping run on
+  // the GPU. A separate overlay canvas leaves the 2D fallback intact.
+  _createSharedGPU(surface) {
+    const canvas=document.createElement('canvas');
+    canvas.className='shared-light-field shared-light-field-gpu';canvas.hidden=true;
+    canvas.setAttribute('aria-hidden','true');surface.after(canvas);
+    const gpu={surface,canvas,gl:null,textures:new Map(),bytes:0,programs:[],cols:0,rows:0};
+    this._sharedGPU=gpu;
+    const gl=canvas.getContext('webgl2',{alpha:true,antialias:false,premultipliedAlpha:false,depth:false,stencil:false,preserveDrawingBuffer:true});
+    if(!gl)throw Error('WebGL 2 is unavailable');
+    gpu.gl=gl;
+    if(!gl.getExtension('EXT_color_buffer_float')||!gl.getExtension('EXT_float_blend'))throw Error('Floating-point rendering/blending is unavailable');
+    gl.disable(gl.DITHER);
+    const shader=(kind,source)=>{
+      const sh=gl.createShader(kind);gl.shaderSource(sh,source);gl.compileShader(sh);
+      if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)){const error=gl.getShaderInfoLog(sh);gl.deleteShader(sh);throw Error(error||'Shader compilation failed');}
+      return sh;
+    };
+    const program=(vs,fs,names)=>{
+      let v,f,p;
+      try{
+        v=shader(gl.VERTEX_SHADER,vs);f=shader(gl.FRAGMENT_SHADER,fs);p=gl.createProgram();
+        gl.attachShader(p,v);gl.attachShader(p,f);gl.linkProgram(p);
+        if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p)||'Shader linking failed');
+        const uniforms=Object.fromEntries(names.map(name=>[name,gl.getUniformLocation(p,name)]));
+        gpu.programs.push(p);return {p,uniforms};
+      }catch(err){if(p)gl.deleteProgram(p);throw err;}
+      finally{if(v)gl.deleteShader(v);if(f)gl.deleteShader(f);}
+    };
+    const vertex=`#version 300 es
+      precision highp float;
+      uniform vec4 uRect;
+      uniform vec2 uSize;
+      out vec2 vUV;
+      void main(){
+        vUV=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1));
+        vec2 p=uRect.xy+vUV*uRect.zw;
+        gl_Position=vec4(p.x/uSize.x*2.0-1.0,1.0-p.y/uSize.y*2.0,0.0,1.0);
+      }`;
+    const blend=`#version 300 es
+      precision highp float;
+      uniform highp sampler2D uMask;
+      uniform vec3 uColor;
+      in vec2 vUV;
+      out vec4 outColor;
+      void main(){outColor=vec4(uColor*texture(uMask,vUV).r,0.0);}`;
+    const tone=`#version 300 es
+      precision highp float;
+      uniform highp sampler2D uMask;
+      out vec4 outColor;
+      float encodeChannel(float v){
+        float t=1.0-exp(-max(0.0,v));
+        return t<=0.0031308?12.92*t:1.055*pow(t,1.0/2.4)-0.055;
+      }
+      void main(){
+        vec3 s=texelFetch(uMask,ivec2(gl_FragCoord.xy),0).rgb;
+        vec3 c=vec3(encodeChannel(s.r),encodeChannel(s.g),encodeChannel(s.b));
+        float a=max(c.r,max(c.g,c.b));
+        outColor=a>0.0?vec4(c/a,a):vec4(0.0);
+      }`;
+    gpu.blend=program(vertex,blend,['uRect','uSize','uMask','uColor']);
+    gpu.tone=program(vertex,tone,['uRect','uSize','uMask']);
+    gpu.vao=gl.createVertexArray();gl.bindVertexArray(gpu.vao);
+    gpu.target=gl.createTexture();gpu.framebuffer=gl.createFramebuffer();
+    gpu.onLost=e=>{
+      e.preventDefault();
+      if(this._sharedGPU===gpu)this._failSharedGPU('WebGL context lost');
+    };
+    canvas.addEventListener('webglcontextlost',gpu.onLost);
+    return gpu;
+  }
+
+  _destroySharedGPU() {
+    const gpu=this._sharedGPU;if(!gpu)return;
+    this._sharedGPU=null;
+    const {gl,canvas,surface}=gpu;
+    if(gpu.onLost)canvas.removeEventListener('webglcontextlost',gpu.onLost);
+    if(gl){
+      try{
+        for(const entry of gpu.textures.values())gl.deleteTexture(entry.texture);
+        for(const p of gpu.programs)gl.deleteProgram(p);
+        if(gpu.target)gl.deleteTexture(gpu.target);
+        if(gpu.framebuffer)gl.deleteFramebuffer(gpu.framebuffer);
+        if(gpu.vao)gl.deleteVertexArray(gpu.vao);
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      }catch(_){}
+    }
+    gpu.textures.clear();canvas.remove();surface.hidden=false;
+  }
+
+  _failSharedGPU(error) {
+    this._destroySharedGPU();this._sharedGPUFailed=true;this._sharedFieldLastKey=null;
+    console.warn('[spatial-light-card] Shared WebGL unavailable; using CPU:',error);
+    if(this.isConnected)this._scheduleSharedLightField();
+  }
+
+  _sharedGPUTexture(gpu,mask) {
+    const {gl,textures}=gpu;
+    const found=textures.get(mask.key);
+    if(found){textures.delete(mask.key);textures.set(mask.key,found);return found.texture;}
+    const bytes=mask.data.byteLength;
+    while(textures.size&&(textures.size>=512||gpu.bytes+bytes>32*1024*1024)){
+      const key=textures.keys().next().value,old=textures.get(key);
+      gl.deleteTexture(old.texture);gpu.bytes-=old.bytes;textures.delete(key);
+    }
+    const texture=gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D,texture);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,mask.width,mask.height,0,gl.RED,gl.FLOAT,mask.data);
+    if(gl.getError()!==gl.NO_ERROR){gl.deleteTexture(texture);throw Error('Mask texture allocation failed');}
+    textures.set(mask.key,{texture,bytes});gpu.bytes+=bytes;
+    return texture;
+  }
+
+  _drawSharedGPU(frame,surface,key) {
+    try{
+      if(this._sharedGPU?.surface!==surface)this._destroySharedGPU();
+      const gpu=this._sharedGPU||this._createSharedGPU(surface),{gl,canvas}=gpu;
+      if(gl.isContextLost())throw Error('WebGL context lost');
+      const {cols,rows,cw,ch,walls,sources}=frame;
+      gl.activeTexture(gl.TEXTURE0);gl.bindVertexArray(gpu.vao);
+      if(gpu.cols!==cols||gpu.rows!==rows){
+        canvas.width=cols;canvas.height=rows;gpu.cols=cols;gpu.rows=rows;
+        gl.bindTexture(gl.TEXTURE_2D,gpu.target);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,cols,rows,0,gl.RGBA,gl.FLOAT,null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,gpu.framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,gpu.target,0);
+        if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Float framebuffer is incomplete');
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER,gpu.framebuffer);gl.viewport(0,0,cols,rows);
+      gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.ONE,gl.ONE);
+      const blend=gpu.blend;gl.useProgram(blend.p);gl.uniform2f(blend.uniforms.uSize,cols,rows);gl.uniform1i(blend.uniforms.uMask,0);
+      for(const s of sources){
+        const m=this._sharedMask(s.id,s.px,s.py,s.gc,s.length,cols,rows,cw,ch,walls);
+        if(!m.width||!m.height)continue;
+        gl.bindTexture(gl.TEXTURE_2D,this._sharedGPUTexture(gpu,m));
+        gl.uniform4f(blend.uniforms.uRect,m.x,m.y,m.width,m.height);
+        gl.uniform3f(blend.uniforms.uColor,SpatialLightColorCard.linearLightChannel(s.rgb.r)*s.strength,SpatialLightColorCard.linearLightChannel(s.rgb.g)*s.strength,SpatialLightColorCard.linearLightChannel(s.rgb.b)*s.strength);
+        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      }
+      gl.disable(gl.BLEND);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      const tone=gpu.tone;gl.useProgram(tone.p);gl.bindTexture(gl.TEXTURE_2D,gpu.target);
+      gl.uniform4f(tone.uniforms.uRect,0,0,cols,rows);gl.uniform2f(tone.uniforms.uSize,cols,rows);gl.uniform1i(tone.uniforms.uMask,0);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      if(gl.getError()!==gl.NO_ERROR)throw Error('WebGL drawing failed');
+      canvas.hidden=false;surface.hidden=true;
+      this._sharedFieldSurface=surface;this._sharedFieldLastKey=key;this._sharedFieldActiveBackend='webgl';
+      return true;
+    }catch(err){this._failSharedGPU(err);return false;}
+  }
+
+  _disposeSharedBackend() {
+    this._stopSharedWorker();
+    this._destroySharedGPU();
+    if(this._sharedQualityTimer!=null)clearTimeout(this._sharedQualityTimer);
+    this._sharedQualityTimer=null;
+    this._sharedFieldLastKey=null;this._sharedFieldSurface=null;this._sharedFieldActiveBackend=null;
+  }
+
+  _drawSharedLightField() {
+    if(this._config.glow_renderer!=='shared')return;
+    const surface=this.shadowRoot?.querySelector('.shared-light-field'),canvas=this._els.canvas;
+    if(!surface||!canvas)return;
+    const cw=canvas.clientWidth,ch=canvas.clientHeight;
+    if(!cw||!ch)return;
+    // Bound raster work independently of the device's pixel ratio.
+    const scale=Math.min(1,this._sharedQualityResolution()/Math.max(cw,ch)),cols=Math.max(1,Math.round(cw*scale)),rows=Math.max(1,Math.round(ch*scale));
+    const sources=[];
+    for(const id of this._config.entities){
+      if(!id.startsWith('light.'))continue;
+      const st=this._hass?.states?.[id],gc=this._getGlowConfig(id,cw),pos=this._config.positions[id];
+      if(st?.state!=='on'||!gc.enabled||!pos)continue;
+      const ratio=Number.isFinite(st.attributes?.brightness)?Math.max(0,Math.min(1,st.attributes.brightness/255)):1;
+      const rgb=this._parseColorToRGB(gc.color)||this._parseColorToRGB(this._resolveEntityColor(id,true,st.attributes))||{r:255,g:169,b:90};
+      // Quantize brightness-dependent geometry; color/strength changes
+      // reuse the geometric masks. This is illustrative, not photometry.
+      const length=Math.max(8,Math.round(gc.length*(gc.scale_with_brightness?Math.max(.1,ratio):1)/8)*8);
+      const strength=gc.intensity*(gc.scale_with_brightness?ratio:1);
+      if(strength>0)sources.push({id,gc,px:pos.x*cw/100+gc.offset_x,py:pos.y*ch/100+gc.offset_y,rgb,length,strength});
+    }
+    const frame={cols,rows,cw,ch,version:this._wallConfigVersion,walls:this._getEffectiveGlowWalls(),sources};
+    const key=JSON.stringify([cols,rows,cw,ch,frame.version,sources]);
+    const mode=this._config.shared_field_backend||'cpu';
+    if(mode==='webgl'&&!this._sharedGPUFailed){
+      if(key===this._sharedFieldLastKey&&this._sharedFieldSurface===surface&&this._sharedFieldActiveBackend==='webgl')return;
+      if(this._drawSharedGPU(frame,surface,key))return;
+    }
+    if(this._sharedGPU)this._destroySharedGPU();
+    surface.hidden=false;
+    const workerWanted=mode==='worker'||(mode==='auto'&&(sources.length>=40||(this._config.shared_field_resolution||192)>=256));
+    if(workerWanted&&!this._sharedWorkerFailed&&this._queueSharedWorker(frame,surface,key))return;
+    if(this._sharedWorker)this._stopSharedWorker();
+    if(key===this._sharedFieldLastKey&&this._sharedFieldSurface===surface&&this._sharedFieldActiveBackend==='cpu')return;
+    const ctx=surface.getContext('2d');
+    if(!ctx)return;
+    const fresh=this._sharedFieldActiveBackend!=='cpu'||this._sharedFieldSurface!==surface||surface.width!==cols||surface.height!==rows;
+    if(surface.width!==cols)surface.width=cols;
+    if(surface.height!==rows)surface.height=rows;
+    const result=this._composeSharedFrame(frame,this._sharedFieldBuffers);
+    this._sharedFieldBuffers=result.buffers;
+    const image=new ImageData(result.buffers.pixels,cols,rows);
+    if(fresh)ctx.putImageData(image,0,0);
+    else if(result.dirty){const d=result.dirty;ctx.putImageData(image,0,0,d.x,d.y,d.width,d.height);}
+    this._sharedFieldSurface=surface;this._sharedFieldLastKey=key;this._sharedFieldActiveBackend='cpu';
+  }
+
   _updateAllGlows() {
+    const shared=this._config.glow_renderer==='shared';
+    if(shared)this._scheduleSharedLightField();
     // Glow works in all modes — check if any glow is enabled
     const hasGlobalGlow = this._config.glow.enabled;
     const hasOverrides = Object.keys(this._config.glow_overrides).length > 0;
     if (!hasGlobalGlow && !hasOverrides) return;
 
     // Pre-compute canvas rect once per frame (avoid reflow per-light)
-    const walls = this._config.glow_walls;
+    const walls = this._getEffectiveGlowWalls();
     let canvasRect = null;
     if (walls && walls.length > 0) {
       const canvas = this._els.canvas;
@@ -8133,6 +10817,7 @@ class SpatialLightColorCard extends HTMLElement {
     const lights = this.shadowRoot.querySelectorAll('.light');
     lights.forEach(lightEl => {
       const id = lightEl.dataset.entity;
+      if(shared&&id.startsWith('light.'))return;
       const st = this._hass?.states[id];
       if (!st) return;
       // Only update if this entity actually has glow enabled
@@ -8143,9 +10828,11 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** ---------- Light updates ---------- */
-  updateLights() {
+  updateLights(stateOnly=false) {
+    this._cancelHassVisualUpdate();
     const display = this._displaySelection();
     if (!this._hass) return;
+    this._syncDynamicDoors();
     const lights = this.shadowRoot.querySelectorAll('.light');
     lights.forEach(light => {
       const id = light.dataset.entity;
@@ -8283,9 +10970,7 @@ class SpatialLightColorCard extends HTMLElement {
       this._updateControlValues(controlContext);
     }
     // Show/hide floating controls if used
-    if (this._els.controlsFloating) {
-      this._els.controlsFloating.classList.toggle('visible', shouldShowControls);
-    }
+    this._syncFloatingControls();
     // Show/hide below controls if used
     if (this._els.controlsBelow) {
       this._els.controlsBelow.classList.toggle('visible', shouldShowControls);
@@ -8294,6 +10979,7 @@ class SpatialLightColorCard extends HTMLElement {
       this._requestColorWheelDraw();
     }
     this._refreshColorPresets();
+    this._refreshGroupPresets();
     this._refreshEntityIcons();
     this._updateCanvasElements();
     this._updateAllGlows();
@@ -8301,7 +10987,9 @@ class SpatialLightColorCard extends HTMLElement {
     // position for 1 frame before the rAF callback would run.
     // updateLights() only toggles classes/styles on existing DOM, so layout
     // is already current and offsetWidth measurements are valid immediately.
-    this._repositionLabels();
+    const selectedKey=JSON.stringify([...this._selectedLights,...display.viaGroup].sort());
+    if(!stateOnly||this._labelSelectionKey!==selectedKey||this._labelLayoutKey==null)this._repositionLabels();
+    this._labelSelectionKey=selectedKey;
   }
 
   /** ---------- Canvas element live updates ---------- */
@@ -8404,10 +11092,20 @@ class SpatialLightColorCard extends HTMLElement {
 
   /** ---------- YAML generation ---------- */
   _generateYAML() {
+    if(this._floorplanSource&&this._floorplanLocalConfig)return Object.entries(this._floorplanLocalConfig).map(([k,v])=>k+': '+JSON.stringify(v)).join('\n');
     const indent = '  ';
     const yamlLines = [`type: custom:spatial-light-color-card`];
+    if (this._config.floorplan_geometry) yamlLines.push('floorplan_geometry: '+JSON.stringify(this._config.floorplan_geometry));
+    if(this._config.dynamic_doors)yamlLines.push('dynamic_doors: true');
+    if(this._config.glow_renderer==='shared')yamlLines.push('glow_renderer: shared');
+    if(this._config.shared_field_resolution!==192)yamlLines.push('shared_field_resolution: '+this._config.shared_field_resolution);
+    if(this._config.shared_field_backend!=='cpu')yamlLines.push('shared_field_backend: '+this._config.shared_field_backend);
+    if(!this._config.shared_field_adaptive)yamlLines.push('shared_field_adaptive: false');
+    if (this._config.glow_walls?.length) yamlLines.push('glow_walls: '+JSON.stringify(this._config.glow_walls));
+    if (Object.keys(this._config.glow_overrides||{}).length) yamlLines.push('glow_overrides: '+JSON.stringify(this._config.glow_overrides));
+    if (this._config.glow) yamlLines.push('glow: '+JSON.stringify(this._config.glow));
 
-    if (this._config.title) yamlLines.push(`title: ${this._config.title}`);
+    if (this._config.title) yamlLines.push('title: '+JSON.stringify(this._config.title));
     yamlLines.push(`canvas_height: ${this._config.canvas_height}`);
     if (this._config.aspect_ratio) {
       yamlLines.push(`aspect_ratio: "${this._config.aspect_ratio.w}:${this._config.aspect_ratio.h}"`);
@@ -8416,16 +11114,28 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.label_mode) yamlLines.push(`label_mode: ${this._config.label_mode}`);
     yamlLines.push(`always_show_controls: ${!!this._config.always_show_controls}`);
     yamlLines.push(`controls_below: ${!!this._config.controls_below}`);
+    if(this._config.floating_controls_draggable)yamlLines.push('floating_controls_draggable: true');
+    if(this._config.floating_controls_hide_during_selection===false)yamlLines.push('floating_controls_hide_during_selection: false');
     yamlLines.push(`show_entity_icons: ${!!this._config.show_entity_icons}`);
     if (this._config.show_power_button === false) yamlLines.push('show_power_button: false');
     yamlLines.push(`switch_single_tap: ${!!this._config.switch_single_tap}`);
     if (this._config.undo) yamlLines.push('undo: true');
-    if (this._config.undo && this._config.undo_external === false) yamlLines.push('undo_external: false');
+    if (this._config.undo_external === false) yamlLines.push('undo_external: false');
     if (this._config.mobile_controls_layout === 'centered') yamlLines.push('mobile_controls_layout: centered');
     if (this._config.highlight_group_members === false) yamlLines.push('highlight_group_members: false');
     if (this._config.group_diamond === false) yamlLines.push('group_diamond: false');
     if (this._config.light_single_tap) yamlLines.push('light_single_tap: true');
     if (this._config.canvas_touch_scroll === false) yamlLines.push('canvas_touch_scroll: false');
+    if (['lasso','hold_lasso'].includes(this._config.selection_shape)) yamlLines.push('selection_shape: '+this._config.selection_shape);
+    if(this._config.show_multi_select)yamlLines.push('show_multi_select: true');
+    if(this._config.auto_room_detection)yamlLines.push('auto_room_detection: true');
+    if(this._config.floating_controls_auto_place)yamlLines.push('floating_controls_auto_place: true');
+    if(this._config.relative_brightness)yamlLines.push('relative_brightness: true');
+    if(!this._config.show_save_scene)yamlLines.push('show_save_scene: false');
+    if(this._config.script_buttons.length)yamlLines.push('script_buttons: '+JSON.stringify(this._config.script_buttons));
+    if (this._config.tap_room_to_select) yamlLines.push('tap_room_to_select: true');
+    if (this._config.selection_zones.length) yamlLines.push('selection_zones: '+JSON.stringify(this._config.selection_zones));
+    if (this._config.group_selection_exclusions.length) yamlLines.push('group_selection_exclusions: '+JSON.stringify(this._config.group_selection_exclusions));
     if (this._config.theme_mode && this._config.theme_mode !== 'auto') {
       yamlLines.push(`theme_mode: ${this._config.theme_mode}`);
     }
@@ -8442,7 +11152,15 @@ class SpatialLightColorCard extends HTMLElement {
 
     // Light size settings
     if (this._config.light_size !== 56) yamlLines.push(`light_size: ${this._config.light_size}`);
+    if (this._config.minimal_ui) yamlLines.push('minimal_ui: true');
     if (this._config.icon_only_mode) yamlLines.push(`icon_only_mode: true`);
+    if(this._config.icon_rotation)yamlLines.push('icon_rotation: '+this._config.icon_rotation);
+    if(this._config.icon_mirror!=='none')yamlLines.push('icon_mirror: '+this._config.icon_mirror);
+    for(const k of ['icon_rotation_overrides','icon_mirror_overrides','style_overrides'])if(Object.keys(this._config[k]||{}).length)yamlLines.push(k+': '+JSON.stringify(this._config[k]));
+    if(this._config.custom_css)yamlLines.push('custom_css: '+JSON.stringify(this._config.custom_css));
+    if(this._config.effect_presets?.length)yamlLines.push('effect_presets: '+JSON.stringify(this._config.effect_presets));
+    if(this._config.effect_filter_default!=='any')yamlLines.push('effect_filter_default: '+this._config.effect_filter_default);
+    if(this._config.effect_filter_selected!=='all')yamlLines.push('effect_filter_selected: '+this._config.effect_filter_selected);
 
     // Per-entity size overrides
     if (this._config.size_overrides && Object.keys(this._config.size_overrides).length) {
@@ -8487,6 +11205,11 @@ class SpatialLightColorCard extends HTMLElement {
       });
     }
     if (this._config.show_live_colors) yamlLines.push(`show_live_colors: true`);
+    if (this._config.group_presets.length) yamlLines.push('group_presets: ' + JSON.stringify(this._config.group_presets));
+    if (this._config.show_matching_scenes) yamlLines.push('show_matching_scenes: true');
+    if (!this._config.shuffle_colors) yamlLines.push('shuffle_colors: false');
+    if (Object.keys(this._config.scene_members).length) yamlLines.push('scene_members: ' + JSON.stringify(this._config.scene_members));
+    if (Object.keys(this._config.scene_previews||{}).length) yamlLines.push('scene_previews: ' + JSON.stringify(this._config.scene_previews));
 
     // Adaptive Lighting: emit only what deviates from the defaults
     const al = this._config.adaptive_lighting;
@@ -8521,7 +11244,8 @@ class SpatialLightColorCard extends HTMLElement {
         yamlLines.push(`background_image: ${bg}`);
       } else {
         yamlLines.push('background_image:');
-        if (bg.url) yamlLines.push(`${indent}url: ${bg.url}`);
+        if (bg.url) yamlLines.push(`${indent}url: ${JSON.stringify(bg.url)}`);
+        if(bg.auto_aspect)yamlLines.push(`${indent}auto_aspect: true`);
         if (bg.size) yamlLines.push(`${indent}size: ${bg.size}`);
         if (bg.position) yamlLines.push(`${indent}position: ${bg.position}`);
         if (bg.repeat) yamlLines.push(`${indent}repeat: ${bg.repeat}`);
@@ -8530,10 +11254,10 @@ class SpatialLightColorCard extends HTMLElement {
       }
     }
 
-    yamlLines.push('entities:');
+    yamlLines.push(this._config.entities.length?'entities:':'entities: []');
     this._config.entities.forEach(ent => { yamlLines.push(`${indent}- ${ent}`); });
 
-    yamlLines.push('positions:');
+    yamlLines.push(Object.keys(this._config.positions).length?'positions:':'positions: {}');
     Object.entries(this._config.positions).forEach(([ent, pos]) => {
       yamlLines.push(`${indent}${ent}:`);
       yamlLines.push(`${indent}${indent}x: ${Number(pos.x.toFixed ? pos.x.toFixed(2) : pos.x)}`);
@@ -8568,6 +11292,8 @@ class SpatialLightColorCard extends HTMLElement {
           if (action.url_path) yamlLines.push(`${indent}${indent}${indent}url_path: ${action.url_path}`);
           if (action.entity) yamlLines.push(`${indent}${indent}${indent}entity: ${action.entity}`);
           if (action.service) yamlLines.push(`${indent}${indent}${indent}service: ${action.service}`);
+          if(action.service_data)yamlLines.push(`${indent}${indent}${indent}service_data: ${JSON.stringify(action.service_data)}`);
+          else if(action.data)yamlLines.push(`${indent}${indent}${indent}data: ${JSON.stringify(action.data)}`);
         };
         writeAction('tap_action', el.tap_action);
         writeAction('hold_action', el.hold_action);
@@ -8588,7 +11314,7 @@ class SpatialLightColorCard extends HTMLElement {
   // height + 1 row for the controls area. With aspect_ratio the height is
   // width-dependent; estimate against a typical ~500px masonry column.
   getCardSize() {
-    const ar = this._config && this._config.aspect_ratio;
+    const ar = this._config && (this._config.aspect_ratio || (this._config.background_image?.auto_aspect?this._autoImageRatio:null));
     const h = ar ? 500 * (ar.h / ar.w) : ((this._config && this._config.canvas_height) || 450);
     return Math.max(3, Math.ceil(h / 50) + 1);
   }
@@ -8605,7 +11331,7 @@ class SpatialLightColorCard extends HTMLElement {
       ? entities.filter(e => typeof e === 'string' && e.startsWith('light.')).slice(0, 3)
       : [];
     return {
-      entities: lights, positions: {}, title: '',
+      entities: lights, positions: {}, title: '', setup_pending:true,
       canvas_height: 450, grid_size: 25, label_mode: 'smart',
       always_show_controls: false, controls_below: true,
       default_entity: null, show_entity_icons: true, icon_style: 'mdi',
@@ -8682,6 +11408,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
       // pierces shadow DOM — document.activeElement only reports the host)
       // and let editable elements keep their native chords.
       const path = (typeof e.composedPath === 'function') ? e.composedPath() : [];
+      // The modal owns its own transactional geometry undo stack. Do not
+      // intercept its shortcuts in the outer editor's capture-phase handler.
+      if(path.some(el=>el?.tagName==='DIALOG'&&el.open))return;
       const deepTarget = path.length ? path[0] : e.target;
       const isEditable = deepTarget && deepTarget.tagName && (
         deepTarget.tagName === 'INPUT' ||
@@ -8712,10 +11441,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
       await this._loadHAElements();
       this._haElementsLoaded = true;
       // Re-render now that elements are available
-      if (this._config.entities) {
+      if (this._config.entities && !this.shadowRoot.querySelector('dialog[open]')) {
         this._render();
       }
     }
+    this._maybeOpenSetupWizard();
   }
 
   async _loadHAElements() {
@@ -8796,9 +11526,10 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._hass = hass;
     this._setupEntityPickers();
     // Re-render when hass first becomes available so effect dropdowns populate
-    if (!hadHass && hass && this._config.entities) {
+    if (!hadHass && hass && this._config.entities && !this.shadowRoot.querySelector('dialog[open]')) {
       this._render();
     }
+    this._maybeOpenSetupWizard();
   }
 
   _ensureCanvasElementIds() {
@@ -8843,7 +11574,10 @@ class SpatialLightColorCardEditor extends HTMLElement {
   }
 
   setConfig(config) {
+    if (config.easy_floorplan) config = SpatialLightColorCard.importEasyFloorplan(config.easy_floorplan,config.easy_floorplan_floor,config).config;
+    if(this.shadowRoot.querySelector('dialog[open]')&&JSON.stringify(config)===JSON.stringify(this._config))return;
     this._config = JSON.parse(JSON.stringify(config));
+    if(this._config.easy_floorplan_source && !Array.isArray(this._config.entities))this._config.entities=[];
     // Strip edit-session flags that older versions persisted into saved
     // configs — the next save then writes clean YAML. Edit mode itself
     // lives in _editPositionsActive, never in config.
@@ -9033,6 +11767,90 @@ class SpatialLightColorCardEditor extends HTMLElement {
     return `
       :host { display: block; }
       .card-config { display: flex; flex-direction: column; gap: 16px; }
+      .settings-search { display:flex; flex-direction:column; gap:4px; }
+      .settings-search input { width:100%; box-sizing:border-box; font:inherit; padding:10px 12px; border:1px solid var(--divider-color,#aaa); border-radius:8px; background:var(--card-background-color,#fff); color:var(--primary-text-color,#222); }
+      .card-config .section[hidden] { display:none!important; }
+      .setup-dialog { width:min(94vw,680px); max-height:90dvh; overflow:auto; padding:20px; border:1px solid var(--divider-color,#888); border-radius:12px; background:var(--card-background-color,#fff); color:var(--primary-text-color,#222); }
+      .setup-dialog::backdrop { background:rgba(0,0,0,.5); }
+      .setup-entry { display:flex; flex-direction:column; gap:10px; }
+      .setup-primary { color:var(--text-primary-color,#fff)!important; background:var(--primary-color,#03a9f4)!important; border:0!important; border-radius:8px; padding:12px 14px; font:inherit; font-weight:600!important; cursor:pointer; }
+      .setup-secondary { background:none; color:var(--primary-color,#03a9f4); border:0; padding:8px; font:inherit; cursor:pointer; }
+      .setup-entry-actions { display:flex; flex-wrap:wrap; gap:8px; }
+      .setup-steps { display:flex; gap:6px; margin:14px 0; }
+      .setup-steps span { flex:1; font-size:12px; padding:7px 2px; border-bottom:3px solid var(--divider-color,#ddd); color:var(--secondary-text-color,#666); }
+      .setup-steps span[aria-current="step"] { border-color:var(--primary-color,#03a9f4); color:var(--primary-text-color,#222); font-weight:600; }
+      .setup-dialog [hidden] { display:none!important; }
+      .setup-dialog h3 { font-size:19px; margin:10px 0 4px; }
+      .setup-dialog .setup-description { color:var(--secondary-text-color,#666); margin:0 0 12px; font-size:14px; }
+      .setup-options button { position:relative; padding:12px 14px; }
+      .setup-options button[aria-pressed="true"] { box-shadow:inset 0 0 0 1px var(--primary-color,#03a9f4); }
+      .setup-light-list summary { cursor:pointer; padding:6px; }
+      .setup-light-list summary label { display:inline-flex!important; margin:0!important; }
+      .setup-preview { padding:8px; border:1px solid var(--divider-color,#aaa); border-radius:8px; max-height:220px; overflow:hidden; }
+      .setup-preview svg { width:100%; max-height:200px; display:block; --surface-primary:var(--card-background-color,#fff); --text-primary:var(--primary-text-color,#222); --text-secondary:var(--secondary-text-color,#666); --accent-primary:var(--primary-color,#03a9f4); }
+      .setup-review-options { display:flex; flex-direction:column; gap:10px; margin:14px 0; }
+      .setup-review-options label { display:flex; gap:8px; align-items:flex-start; font-size:14px; }
+      .setup-review-options small { display:block; color:var(--secondary-text-color,#666); }
+      .advanced-fields { margin:8px 0; padding:8px; border:1px solid var(--divider-color,#ddd); border-radius:8px; }
+      .advanced-fields summary { cursor:pointer; font-weight:500; padding:4px 0; }
+      .advanced-fields[open] > *:not(summary) { margin-top:8px; }
+      .collection-block { border:1px solid var(--divider-color,#ddd); border-radius:8px; padding:12px; display:flex; flex-direction:column; gap:8px; }
+      .collection-member { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 0; }
+      .collection-member small { color:var(--secondary-text-color,#666); flex:1; overflow-wrap:anywhere; }
+      .preview-color-row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+      .preview-color-item { display:flex; gap:0; align-items:center; border-radius:8px; overflow:hidden; border:1px solid var(--divider-color,#aaa); }
+      .preview-color-item input[type=color] { width:38px; height:38px; padding:2px; border:0; cursor:pointer; }
+      .preview-color-item button { padding:6px 8px; border:0; border-radius:0; }
+      .combination-member { display:flex; flex-direction:column; align-items:stretch; border-top:1px solid var(--divider-color,#ddd); }
+      .collection-dialog textarea { width:100%; min-width:0; background:var(--secondary-background-color,#eee); color:inherit; border:1px solid var(--divider-color,#aaa); padding:7px; border-radius:5px; font:inherit; }
+      .geometry-setup-progress { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 12px; border-bottom:1px solid var(--divider-color,#ddd); }
+      .geometry-setup-progress small { display:block; color:var(--secondary-text-color,#666); }
+      .setup-top,.setup-bottom { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+      .setup-bottom { justify-content:flex-end; }
+      .setup-options { display:grid; gap:6px; }
+      .setup-dialog button { font:inherit; color:inherit; border:1px solid var(--divider-color,#bbb); background:var(--secondary-background-color,#eee); border-radius:8px; padding:9px 12px; cursor:pointer; }
+      .setup-options button { text-align:left; display:flex; flex-direction:column; gap:4px; }
+      .setup-options button[aria-pressed="true"] { border-color:var(--primary-color,#03a9f4); }
+      .setup-dialog button:disabled { opacity:.45; }
+      .setup-options small,.setup-message { color:var(--secondary-text-color,#666); }
+      .setup-fields { display:flex; flex-direction:column; gap:8px; margin-top:14px; }
+      .setup-fields label { display:flex; flex-direction:column; gap:4px; }
+      .setup-fields label:has(input[type=checkbox]) { flex-direction:row; align-items:center; }
+      .setup-fields input:not([type=checkbox]),.setup-fields select { font:inherit; color:inherit; background:var(--secondary-background-color,#eee); padding:7px; border:1px solid var(--divider-color,#aaa); border-radius:5px; }
+      .setup-light-list { max-height:220px; overflow:auto; }
+      .setup-multi { display:flex; align-items:center; gap:6px; margin-top:12px; }
+      .setup-light-list details { margin:6px 0; }
+      .setup-light-list details label { margin:5px 0 5px 10px; }
+
+      .geometry-editor-dialog { box-sizing:border-box; border:1px solid var(--divider-color,#777); border-radius:12px; width:min(96vw,1400px); height:min(94dvh,1050px); max-width:96vw; max-height:94dvh; padding:0; background:var(--card-background-color,#fff); color:var(--primary-text-color,#222); }
+      .geometry-editor-dialog[open] { display:flex; flex-direction:column; }
+      .geometry-editor-dialog::backdrop { background:rgba(0,0,0,.55); }
+      .geometry-editor-top,.geometry-toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:12px; border-bottom:1px solid var(--divider-color,#ddd); }
+      .geometry-editor-top { justify-content:space-between; }
+      .geometry-editor-top>div { display:flex; flex-wrap:wrap; gap:6px; }
+      .geometry-editor-dialog button { font:inherit; color:inherit; background:var(--secondary-background-color,#eee); border:1px solid var(--divider-color,#aaa); border-radius:7px; padding:8px 12px; cursor:pointer; }
+      .geometry-editor-dialog button[aria-pressed="true"],.geometry-editor-dialog button.ge-primary { background:var(--primary-color,#03a9f4); color:var(--text-primary-color,#fff); border-color:transparent; }
+      .geometry-editor-dialog button:disabled { opacity:.4; cursor:default; }
+      .geometry-editor-dialog button[hidden] { display:none; }
+      .geometry-placement { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 12px; border-bottom:1px solid var(--divider-color,#ddd); }
+      .geometry-placement[hidden] { display:none; }
+      .geometry-placement select { min-width:0; flex:1 1 160px; max-width:100%; padding:8px; color:inherit; background:var(--card-background-color,#fff); border:1px solid var(--divider-color,#aaa); border-radius:6px; }
+      .geometry-placement small { flex-basis:100%; color:var(--secondary-text-color,#666); }
+      .geometry-editor-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(170px,240px); flex:1; min-height:0; overflow:auto; }
+      .geometry-workspace { min-width:0; padding:12px; overflow:auto; }
+      .geometry-zoom { display:flex; align-items:center; gap:4px; margin-left:auto; }
+      .ge-check-issue { display:flex; flex-wrap:wrap; gap:4px; align-items:center; justify-content:space-between; font-size:12px; }
+      .geometry-plan { position:relative; width:100%; max-width:100%; border:1px solid var(--divider-color,#aaa); background:var(--card-background-color,#fff); overflow:hidden; --surface-primary:var(--card-background-color,#fff); --text-primary:var(--primary-text-color,#222); --text-secondary:var(--secondary-text-color,#666); --accent-primary:var(--primary-color,#03a9f4); }
+      .geometry-drawing,.geometry-hit { position:absolute; inset:0; width:100%; height:100%; }
+      .geometry-drawing>svg { width:100%; height:100%; pointer-events:none; display:block; }
+      .geometry-hit { touch-action:none; user-select:none; cursor:crosshair; }
+      .geometry-message { font-size:13px; color:var(--secondary-text-color,#666); }
+      .geometry-inspector { border-left:1px solid var(--divider-color,#ddd); padding:12px; overflow:auto; min-width:0; }
+      .geometry-inspector>div { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
+      .geometry-inspector label { display:flex; flex-direction:column; gap:4px; font-size:12px; }
+      .geometry-inspector input:not([type=checkbox]),.geometry-inspector select { box-sizing:border-box; width:100%; padding:7px; background:var(--secondary-background-color,#eee); color:inherit; border:1px solid var(--divider-color,#aaa); border-radius:4px; }
+      .geometry-inspector label:has(input[type=checkbox]) { flex-direction:row; align-items:center; }
+      @media(max-width:700px) { .geometry-editor-body { grid-template-columns:1fr; display:block; } .geometry-inspector { border-left:0; border-top:1px solid var(--divider-color,#ddd); } .geometry-inspector>div { display:flex; flex-wrap:wrap; flex-direction:row; } .geometry-inspector label { min-width:130px; flex:1; } }
       .section {
         border: 1px solid var(--divider-color, rgba(0,0,0,0.12));
         border-radius: 8px; overflow: hidden;
@@ -9493,12 +12311,13 @@ class SpatialLightColorCardEditor extends HTMLElement {
           </div>
           <div class="override-switch">
             <label>Icon-only override</label>
-            <ha-switch data-entity="${entity}" data-key="iconOnly" ${hasIconOnlyOverride && iconOnlyChecked ? 'checked' : ''}></ha-switch>
+            <select data-entity="${this._esc(entity)}" data-inherit-key="icon_only_overrides"><option value="" ${!hasIconOnlyOverride?'selected':''}>Inherit</option><option value="true" ${hasIconOnlyOverride&&iconOnlyChecked?'selected':''}>On</option><option value="false" ${hasIconOnlyOverride&&!iconOnlyChecked?'selected':''}>Off</option></select>
           </div>
+          <div class="override-switch"><label>Exclude from group selection</label><input type="checkbox" data-group-exclude="${this._esc(entity)}" ${(this._config.group_selection_exclusions||[]).includes(entity)?'checked':''}></div>
           <div class="override-subsection">Glow Override</div>
           <div class="override-switch">
             <label>Enable glow</label>
-            <ha-switch data-entity="${entity}" data-key="glowEnabled" ${glowOverrideEnabled ? 'checked' : ''}></ha-switch>
+            <select data-entity="${this._esc(entity)}" data-glow-field="enabled"><option value="" ${glowOverride.enabled==null?'selected':''}>Inherit</option><option value="true" ${glowOverrideEnabled?'selected':''}>On</option><option value="false" ${glowOverride.enabled===false?'selected':''}>Off</option></select>
           </div>
           <div class="override-row">
             <label>Shape</label>
@@ -9526,6 +12345,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
             <label>Intensity</label>
             <input type="number" data-entity="${entity}" data-key="glowIntensity" value="${glowOverrideIntensity}" placeholder="Global" min="0" max="1" step="0.05">
           </div>
+          <details class="advanced-fields"><summary>Advanced glow overrides</summary>
+            ${[['width','Width (px or %)'],['length','Length (px or %)'],['blur','Blur (px)'],['offset_x','X offset (px)'],['offset_y','Y offset (px)'],['spread','Spread'],['start_width','Start width (0–1)'],['edge_softness','Edge softness (0–1)'],['color','Color']].map(([key,label])=>'<div class="override-row"><label>'+label+'</label><input type="text" data-entity="'+this._esc(entity)+'" data-glow-field="'+key+'" value="'+this._esc(glowOverride[key]??'')+'" placeholder="Inherit"></div>').join('')}
+            <div class="override-row"><label>Falloff</label><select data-entity="${this._esc(entity)}" data-glow-field="falloff"><option value="">Inherit</option>${SpatialLightColorCard.GLOW_FALLOFFS.map(v=>'<option '+(glowOverride.falloff===v?'selected ':'')+'value="'+v+'">'+v+'</option>').join('')}</select></div>
+            <div class="override-row"><label>Scale with brightness</label><select data-entity="${this._esc(entity)}" data-glow-field="scale_with_brightness"><option value="" ${glowOverride.scale_with_brightness==null?'selected':''}>Inherit</option><option value="true" ${glowOverride.scale_with_brightness===true?'selected':''}>On</option><option value="false" ${glowOverride.scale_with_brightness===false?'selected':''}>Off</option></select></div>
+            <div class="override-row"><label>Gradient stops</label><textarea data-entity="${this._esc(entity)}" data-glow-field="gradient_stops" rows="3" placeholder="Inherit · position %, opacity (0–1)">${this._esc((glowOverride.gradient_stops||[]).map(p=>p.join(', ')).join('\n'))}</textarea></div>
+          </details>
           <div class="override-subsection">Style Override</div>
           <div class="override-row">
             <label>Custom CSS</label>
@@ -9619,7 +12444,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
         ${a.action === 'navigate' ? `<div class="override-row"><label>Path</label><input type="text" data-ce-index="${index}" data-ce-key="${key}.navigation_path" value="${this._esc(a.navigation_path || '')}" placeholder="/lovelace/0"></div>` : ''}
         ${a.action === 'url' ? `<div class="override-row"><label>URL</label><input type="text" data-ce-index="${index}" data-ce-key="${key}.url_path" value="${this._esc(a.url_path || '')}" placeholder="https://..."></div>` : ''}
         ${a.action === 'more-info' || a.action === 'toggle' ? `<div class="override-row"><label>Entity</label><ha-entity-picker class="ce-entity-picker" data-ce-index="${index}" data-ce-key="${key}.entity" data-no-domain-filter allow-custom-entity></ha-entity-picker></div>` : ''}
-        ${a.action === 'call-service' ? `<div class="override-row"><label>Service</label><input type="text" data-ce-index="${index}" data-ce-key="${key}.service" value="${this._esc(a.service || '')}" placeholder="light.turn_on"></div>` : ''}
+        ${a.action === 'call-service' ? `<div class="override-row"><label>Service</label><input type="text" data-ce-index="${index}" data-ce-key="${key}.service" value="${this._esc(a.service || '')}" placeholder="light.turn_on"></div><div class="override-row"><label>Service data (JSON)</label><textarea class="custom-css-textarea" rows="3" data-ce-index="${index}" data-ce-json="${key}" placeholder="{}">${this._esc(a.service_data||a.data?JSON.stringify(a.service_data||a.data,null,2):'')}</textarea></div>` : ''}
       `;
     };
 
@@ -9694,6 +12519,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
             <label>Background</label>
             <ha-switch class="ce-bg-switch" data-ce-index="${index}" ${el.show_background !== false ? 'checked' : ''}></ha-switch>
           </div>` : ''}
+          <div class="ce-section-label">Position</div>
+          ${['x','y'].map(axis=>`<div class="override-row"><label>${axis.toUpperCase()} (%)</label><input type="number" min="0" max="100" step="any" data-ce-index="${index}" data-ce-key="position.${axis}" value="${this._esc(el.position?.[axis]??50)}"></div>`).join('')}
           <div class="ce-section-label">Style</div>
           <div class="override-row">
             <label>Color</label>
@@ -9726,6 +12553,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
             <label>Border radius</label>
             <input type="text" data-ce-index="${index}" data-ce-key="style.border_radius" value="${this._esc(s.border_radius || '')}" placeholder="e.g. 8px">
           </div>
+          <div class="override-row"><label>Text shadow</label><input type="text" data-ce-index="${index}" data-ce-key="style.text_shadow" value="${this._esc(s.text_shadow||'')}" placeholder="Default"></div>
+          <div class="override-row"><label>Letter spacing</label><input type="text" data-ce-index="${index}" data-ce-key="style.letter_spacing" value="${this._esc(s.letter_spacing||'')}" placeholder="Default"></div>
           <div class="ce-section-label">Actions</div>
           ${actionSelect('tap_action', el.tap_action)}
           ${actionSelect('hold_action', el.hold_action)}
@@ -9746,7 +12575,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const alSwitches = SpatialLightColorCard.findAdaptiveSwitches(this._hass);
 
     // Save section collapsed state before re-render
-    if (this.shadowRoot.querySelector('.section')) {
+    if (this.shadowRoot.querySelector('.section')&&!this._settingsQuery) {
       this._collapsedSections = {};
       this.shadowRoot.querySelectorAll('.section[id]').forEach(s => {
         this._collapsedSections[s.id] = s.classList.contains('collapsed');
@@ -9759,6 +12588,39 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${this._editorStyles()}</style>
       <div class="card-config">
+        <label class="settings-search"><input type="search" id="settingsSearch" aria-label="Search card settings" placeholder="Search card settings…" value="${this._esc(this._settingsQuery||'')}"><small id="settingsSearchStatus" class="sublabel" role="status" hidden></small></label>
+        <div class="section" id="section-setup">
+          <div class="section-body setup-entry">
+            <strong>${config.setup_pending?'Get started with Spatial Lights':'Your light layout'}</strong>
+            <div class="sublabel">${config.setup_pending?'Choose a layout, select lights, and finish setup. No YAML needed.':(config.easy_floorplan_source?'Linked Easy Floorplan':entities.length+' entities configured · edit your existing layout or start a new one.')}</div>
+            <button type="button" class="setup-primary" id="openSetupWizard">${config.setup_pending?'Start guided setup':'Layout setup wizard'}</button>
+            ${config.setup_pending?'<button type="button" class="setup-secondary" id="skipSetupWizard">Configure manually instead</button>':config.easy_floorplan_source?'':'<div class="setup-entry-actions"><button type="button" class="add-ce-btn" id="quickPlaceLights">Place lights</button><button type="button" class="add-ce-btn" id="quickEditPlan">Edit floor plan</button></div>'}
+          </div>
+        </div>
+
+
+
+        <div class="section collapsed" id="section-floor-geometry">
+          <div class="section-header" data-section="floor-geometry"><h3>Floor geometry</h3><span class="chevron">&#9660;</span></div>
+          <div class="section-body">
+            ${config.easy_floorplan_source?'<div class="sublabel">This plan is linked. Edit the original Easy Floorplan card; saved changes appear here.</div>':'<button type="button" class="add-ce-btn" id="openGeometryEditor">Open visual geometry editor</button><div class="sublabel">Draw walls, doors and rooms, place furniture and lights. Changes apply together; the live card keeps its ordinary gestures.</div>'}
+          </div>
+        </div>
+
+        <!-- Easy Floorplan import -->
+        <div class="section collapsed" id="section-floorplan-import">
+          <div class="section-header" data-section="floorplan-import"><h3>Import Easy Floorplan</h3><span class="chevron">&#9660;</span></div>
+          <div class="section-body">
+            <div class="sublabel">Import a 2D floor from an existing Easy Floorplan card. Replaces this card's layout, not the source dashboard.</div>
+            <div class="input-row"><label for="efpDashboard">Dashboard URL path</label><input id="efpDashboard" type="text" placeholder="lovelace"><button id="efpLoadDashboard" class="add-ce-btn">Find cards</button></div>
+            <div class="input-row"><label for="efpJson">Or paste Easy Floorplan card JSON</label><textarea id="efpJson" rows="3" placeholder="Configuration JSON"></textarea><button id="efpLoadJson" class="add-ce-btn">Read configuration</button></div>
+            <div class="input-row"><label for="efpCard">Source card</label><select id="efpCard" disabled></select></div>
+            <div class="input-row"><label for="efpFloor">Floor</label><select id="efpFloor" disabled></select></div>
+            <div id="efpStatus" class="sublabel" role="status"></div>
+            <button id="efpApply" class="add-ce-btn" disabled>Import and replace layout</button>
+            ${config.floorplan_geometry?'<button id="efpRemove" class="add-ce-btn">Remove imported background (keep light positions)</button>':''}
+          </div>
+        </div>
 
         <!-- Entities Section -->
         <div class="section" id="section-entities">
@@ -9853,6 +12715,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div id="cfgBgImageContainer"></div>
             </div>
             <div id="bgSettingsGroup" style="display:flex;flex-direction:column;gap:12px;">
+              <div class="option-row"><div><div class="label">Match background image aspect ratio</div><div class="sublabel">Keep the entire plan visible and aligned on every screen. An explicit aspect ratio takes precedence.</div></div><ha-switch id="cfgBgAutoAspect"></ha-switch></div>
               <div class="two-col">
                 <div class="input-row">
                   <label for="cfgBgSize">Size</label>
@@ -9975,6 +12838,20 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Scroll Page Over Canvas</div><div class="sublabel">Vertical touch swipes on the canvas scroll the dashboard; area selection needs a sideways drag. Turn off to reserve all canvas touches for selection.</div></div>
               <ha-switch id="cfgCanvasTouchScroll"></ha-switch>
             </div>
+            <div class="input-row">
+              <label for="cfgSelectionShape">Drag selection shape</label>
+              <select id="cfgSelectionShape"><option value="rectangle">Rectangle (default)</option><option value="hold_lasso">Rectangle — hold for lasso</option><option value="lasso">Freehand lasso</option></select>
+              <div class="sublabel">Hold empty space for 300 ms, then draw a freehand selection without lifting. Normal drags remain rectangular.</div>
+            </div>
+            <div class="option-row">
+              <div><div class="label">Tap room to select</div><div class="sublabel">Select lights inside imported or drawn rooms and custom zones</div></div>
+              <ha-switch id="cfgRoomTap"></ha-switch>
+            </div>
+            <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="selection_zones">Custom selection zones (${Array.isArray(config.selection_zones)?config.selection_zones.length:0})</button><div class="sublabel">Edit invisible selection polygons; draw visible rooms in the floor plan editor.</div></div>
+            <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="group_selection_exclusions">Protected lights (${Array.isArray(config.group_selection_exclusions)?config.group_selection_exclusions.length:0})</button><div class="sublabel">Exclude lights from group selection, including lights outside the canvas.</div></div>
+            <div class="option-row"><div><div class="label">Detect rooms from walls</div><div class="sublabel">Use enclosed spaces without manually drawing selection polygons</div></div><ha-switch id="cfgAutoRooms"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Multi-select button</div><div class="sublabel">Tap individual lights to add or remove them without holding a modifier</div></div><ha-switch id="cfgMultiSelect"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Relative brightness</div><div class="sublabel">Preserve relative levels; 100% means the brightest light, not every light</div></div><ha-switch id="cfgRelativeBrightness"></ha-switch></div>
           </div>
         </div>
 
@@ -9993,6 +12870,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Show Entity Icons</div><div class="sublabel">Display MDI icons on light circles</div></div>
               <ha-switch id="cfgShowIcons"></ha-switch>
             </div>
+            <div class="input-row"><label for="cfgIconStyle">Icon style</label><select id="cfgIconStyle"><option value="mdi">Material Design icons</option><option value="emoji">Emoji</option></select></div>
             <div class="option-row">
               <div><div class="label">Icon-Only Mode</div><div class="sublabel">Show icons without filled circles</div></div>
               <ha-switch id="cfgIconOnly"></ha-switch>
@@ -10057,8 +12935,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
                 <input type="number" id="cfgThemeGlassBlur" min="0" max="60" step="1" placeholder="16">
               </div>
               <div class="input-row">
-                <label for="cfgThemeRadius">Corner Radius (px)</label>
-                <input type="number" id="cfgThemeRadius" min="0" max="48" step="1" placeholder="Theme default">
+                <label for="cfgThemeRadius">Corner radius (px or CSS length)</label>
+                <input type="text" id="cfgThemeRadius" placeholder="Theme default">
               </div>
             </div>
             <div class="input-row">
@@ -10221,6 +13099,24 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Show Live Colors</div><div class="sublabel">Display current light colors as presets</div></div>
               <ha-switch id="cfgLiveColors"></ha-switch>
             </div>
+            <div class="option-row">
+              <div><div class="label">Show matching scenes</div><div class="sublabel">Find scenes for the selected lights, including contained scenes</div></div>
+              <ha-switch id="cfgMatchingScenes"></ha-switch>
+            </div>
+            <div class="option-row"><div><div class="label">Save scenes from selection</div><div class="sublabel">Show “Save scene” when lights are selected. Creates a persistent scene containing their current states. Requires Home Assistant scene editing permission.</div></div><ha-switch id="cfgSaveScene"></ha-switch></div>
+            <div class="input-row"><button type="button" class="add-ce-btn" id="editScenePreviews">Custom scene previews (${Object.keys(config.scene_previews||{}).length})</button><div class="sublabel">Set color swatches for Hue or other scenes whose palette is not exposed by Home Assistant.</div></div>
+            <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="scene_members">Custom scene membership (${Object.keys(config.scene_members||{}).length})</button><div class="sublabel">For scenes whose integration does not expose their member lights.</div></div>
+            <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="group_presets">Lighting combinations (${Array.isArray(config.group_presets)?config.group_presets.length:0})</button><div class="sublabel">Edit card-specific combinations or capture current light states. For persistent HA scenes, use Save scene on the card.</div></div>
+            <div class="option-row">
+              <div><div class="label">Shuffle &amp; color palettes</div><div class="sublabel">Rearrange existing colors or choose a coordinated palette for selected, lit lights. Power and brightness are retained.</div></div>
+              <ha-switch id="cfgShuffleColors"></ha-switch>
+            </div>
+            <div class="input-row">
+              <label>Selection scripts</label><div class="sublabel">Each script receives the selected entities as entity_id. Scripts can have side effects outside the selection.</div>
+              <div id="selectionScriptRows">${(Array.isArray(config.script_buttons)?config.script_buttons:[]).map((v,i)=>{const p=typeof v==='string'?{script:v}:v;if(!p)return '';return '<div class="collection-block"><div class="two-col"><input data-script-label="'+i+'" type="text" placeholder="Label" value="'+this._esc(p.name||'')+'"><span>'+this._esc(p.script||'')+' <button type="button" data-remove-script="'+i+'">Remove</button></span></div><details class="advanced-fields"><summary>Script arguments</summary><textarea data-script-data="'+i+'" rows="3" class="custom-css-textarea" placeholder="{}">'+this._esc(p.data?JSON.stringify(p.data,null,2):'')+'</textarea><small>JSON object; entity_id is supplied automatically.</small></details></div>';}).join('')}</div>
+              <div class="two-col"><input id="newSelectionScript" list="selectionScriptChoices" placeholder="script.my_script"><button class="add-ce-btn" id="addSelectionScript" type="button">Add script</button></div>
+              <datalist id="selectionScriptChoices">${Object.keys(this._hass?.states||{}).filter(id=>id.startsWith('script.')).sort().map(id=>'<option value="'+this._esc(id)+'">').join('')}</datalist>
+            </div>
             <div class="input-row">
               <label>Effect Presets</label>
               <datalist id="allEffectsList">
@@ -10303,6 +13199,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Adaptive: turn on lights</div><div class="sublabel">Applying adaptive lighting also turns on lights that are off</div></div>
               <ha-switch id="cfgAdaptiveTurnOn"></ha-switch>
             </div>
+            <details class="advanced-fields"><summary>Advanced Adaptive Lighting options</summary>
+              <div class="input-row"><label for="cfgAdaptiveName">Button label</label><input id="cfgAdaptiveName" type="text" placeholder="Adaptive"></div>
+              <div class="input-row"><label for="cfgAdaptiveIcon">Button icon</label><input id="cfgAdaptiveIcon" type="text" placeholder="mdi:theme-light-dark"></div>
+              <div class="input-row"><label for="cfgAdaptiveTransition">Transition (seconds)</label><input id="cfgAdaptiveTransition" type="number" min="0" step="any" placeholder="Integration default"></div>
+              ${[['Brightness','cfgAdaptiveBrightness'],['Color','cfgAdaptiveColor'],['Prefer RGB','cfgAdaptiveRGB'],['Clear manual control','cfgAdaptiveClear']].map(([label,id])=>'<div class="option-row"><label for="'+id+'">'+label+'</label><ha-switch id="'+id+'"></ha-switch></div>').join('')}
+            </details>
           </div>
         </div>
 
@@ -10337,6 +13239,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Controls Below Canvas</div><div class="sublabel">Place controls below instead of floating overlay</div></div>
               <ha-switch id="cfgControlsBelow"></ha-switch>
             </div>
+            <div class="option-row"><div><div class="label">Draggable floating controls</div><div class="sublabel">Move the floating panel with its handle</div></div><ha-switch id="cfgFloatingDraggable"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Automatically place floating controls</div><div class="sublabel">Avoid covering lights, prioritizing selected fixtures</div></div><ha-switch id="cfgFloatingAutoPlace"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Hide floating controls while selecting</div><div class="sublabel">Show the panel only after the pointer gesture finishes</div></div><ha-switch id="cfgFloatingHideSelection"></ha-switch></div>
             <div class="input-row">
               <label for="cfgMobileControlsLayout">Mobile controls layout</label>
               <select id="cfgMobileControlsLayout">
@@ -10359,6 +13264,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Enable Glow</div><div class="sublabel">Show shaped glow effects behind entities</div></div>
               <ha-switch id="cfgGlowEnabled"></ha-switch>
             </div>
+            <div class="input-row"><label for="cfgGlowRenderer">Glow renderer</label><select id="cfgGlowRenderer"><option value="individual">Individual (default)</option><option value="shared">Shared light diffusion</option></select></div>
+            <div class="input-row"><label for="cfgSharedBackend">Shared illumination backend</label><select id="cfgSharedBackend"><option value="cpu">CPU (default)</option><option value="auto">Automatic (worker for larger plans)</option><option value="worker">Web Worker (experimental)</option><option value="webgl">WebGL (experimental)</option></select></div>
+            <div class="input-row"><label for="cfgSharedResolution">Shared raster resolution</label><input id="cfgSharedResolution" type="number" min="96" max="640" step="16"></div>
+            <div class="option-row"><div><div class="label">Adaptive shared resolution</div><div class="sublabel">Reduce raster resolution while adjusting lights, restore full detail afterwards.</div></div><ha-switch id="cfgSharedAdaptive"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Dynamic doors</div><div class="sublabel">Update door drawing and light shadows from bound contacts or covers</div></div><ha-switch id="cfgDynamicDoors"></ha-switch></div>
             <div id="glowSettingsGroup" style="display:flex;flex-direction:column;gap:12px;">
               <div class="two-col">
                 <div class="input-row">
@@ -10390,6 +13300,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
                 <textarea id="cfgGlowCustomShape" class="custom-css-textarea" rows="4" placeholder="angle, radius (one per line)&#10;0, 1&#10;90, 0.6&#10;180, 1&#10;270, 0.6">${glow.custom_shape ? glow.custom_shape.map(p => p[0] + ', ' + p[1]).join('\n') : ''}</textarea>
                 <div class="sublabel" style="margin-top:2px;">Polar coords: angle° (0=down, clockwise), radius 0–1. Min 3 points.</div>
               </div>
+              <details class="advanced-fields"><summary>Custom gradient stops</summary><label for="cfgGlowGradient">Position (0–100), opacity (0–1), one pair per line</label><textarea id="cfgGlowGradient" class="custom-css-textarea" rows="3" placeholder="0, 1&#10;50, 0.5&#10;100, 0"></textarea><div class="sublabel">Leave blank to use the selected falloff.</div></details>
               <div class="two-col">
                 <div class="input-row">
                   <label for="cfgGlowDirection">Direction (°)</label>
@@ -10402,12 +13313,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
               </div>
               <div class="two-col">
                 <div class="input-row">
-                  <label for="cfgGlowLength">Length (px)</label>
-                  <input type="number" id="cfgGlowLength" min="1" max="500" step="5" placeholder="80">
+                  <label for="cfgGlowLength">Length (px or %)</label>
+                  <input type="text" id="cfgGlowLength" placeholder="80 or 20%">
                 </div>
                 <div class="input-row">
-                  <label for="cfgGlowWidth">Width (px)</label>
-                  <input type="number" id="cfgGlowWidth" min="1" max="500" step="5" placeholder="60">
+                  <label for="cfgGlowWidth">Width (px or %)</label>
+                  <input type="text" id="cfgGlowWidth" placeholder="60 or 18%">
                 </div>
               </div>
               <div class="two-col">
@@ -10507,11 +13418,40 @@ class SpatialLightColorCardEditor extends HTMLElement {
       });
     }
 
+    this._filterSettings(this._settingsQuery||'');
     // Setup entity pickers after DOM is ready
     requestAnimationFrame(() => {
       this._setupEntityPickers();
       // Double-ensure in case custom element wasn't upgraded yet
       setTimeout(() => this._setupEntityPickers(), 100);
+    });
+    this._maybeOpenSetupWizard();
+  }
+
+  _filterSettings(raw) {
+    const root=this.shadowRoot,sections=[...root.querySelectorAll('.card-config > .section')],query=raw.trim().toLowerCase(),was=!!this._settingsQuery;
+    if(query&&!was)this._collapsedSections=Object.fromEntries(sections.map(el=>[el.id,el.classList.contains('collapsed')]));
+    this._settingsQuery=raw;
+    let count=0;
+    const words=query.split(/\s+/).filter(Boolean);
+    for(const section of sections){
+      const corpus=[...section.querySelectorAll('.section-header, .label, label, .sublabel, summary, button, .setup-entry strong')].map(el=>el.textContent).join(' ').toLowerCase();
+      const visible=!words.length||words.every(word=>corpus.includes(word));
+      section.hidden=!visible;if(visible)count++;
+      if(query&&visible)section.classList.remove('collapsed');
+      else if(!query&&was&&this._collapsedSections&&Object.hasOwn(this._collapsedSections,section.id))section.classList.toggle('collapsed',this._collapsedSections[section.id]);
+    }
+    const status=root.getElementById('settingsSearchStatus');
+    if(status){status.hidden=!query;status.textContent=query?(count?count+' matching section(s)':'No matching settings. Try another term.') : '';}
+  }
+
+  _maybeOpenSetupWizard() {
+    if(!this.isConnected||!this._hass||this._config.setup_pending!==true||this._setupOffered||this._setupOpenRaf!=null)return;
+    this._setupOpenRaf=requestAnimationFrame(()=>{
+      this._setupOpenRaf=null;
+      if(!this.isConnected||!this._hass||this._config.setup_pending!==true||this._setupOffered||this.shadowRoot.querySelector('dialog[open]'))return;
+      this._setupOffered=true;
+      this._openSetupWizard();
     });
   }
 
@@ -10523,7 +13463,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
     setVal('cfgTitle', c.title || '');
     setVal('cfgCanvasHeight', c.canvas_height || 450);
     setVal('cfgAspectRatio', c.aspect_ratio || '');
+    setVal('cfgGlowRenderer',c.glow_renderer==='shared'?'shared':'individual');
+    setVal('cfgSharedBackend',c.shared_field_backend||'cpu');
+    setVal('cfgSharedResolution',c.shared_field_resolution||192);
     setVal('cfgMobileControlsLayout', c.mobile_controls_layout === 'centered' ? 'centered' : 'compact');
+    setVal('cfgSelectionShape', ['lasso','hold_lasso'].includes(c.selection_shape) ? c.selection_shape : 'rectangle');
     setVal('cfgGridSize', c.grid_size || 25);
     setVal('cfgLabelMode', c.label_mode === 'friendly_name' ? 'full' : (c.label_mode || 'smart'));
 
@@ -10531,7 +13475,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const th = c.theme || {};
     setVal('cfgThemeMode', c.theme_mode || 'auto');
     setVal('cfgThemeGlassBlur', th.glass_blur != null ? th.glass_blur : '');
-    setVal('cfgThemeRadius', th.border_radius != null ? parseFloat(th.border_radius) : '');
+    setVal('cfgThemeRadius', th.border_radius ?? '');
     const themePairs = {
       cfgThemeAccent: th.accent_color,
       cfgThemeCardBg: th.card_background,
@@ -10558,11 +13502,15 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const irv = root.getElementById('cfgIconRotationValue');
     if (irv) irv.textContent = `${c.icon_rotation || 0}°`;
     setVal('cfgIconMirror', c.icon_mirror || 'none');
+    setVal('cfgIconStyle',c.icon_style==='emoji'?'emoji':'mdi');
     setVal('cfgEffectFilterDefault', c.effect_filter_default || 'any');
     setVal('cfgEffectFilterSelected', c.effect_filter_selected || 'all');
 
     const alObj = (c.adaptive_lighting && typeof c.adaptive_lighting === 'object') ? c.adaptive_lighting : {};
     setVal('cfgAdaptiveSwitch', alObj.switch || '');
+    setVal('cfgAdaptiveName',alObj.name||'');
+    setVal('cfgAdaptiveIcon',alObj.icon||'');
+    setVal('cfgAdaptiveTransition',alObj.transition??'');
 
     // Background image (ha-picture-upload created programmatically after lazy load)
     let bgUrl = '';
@@ -10609,8 +13557,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
     setVal('cfgBinarySensorOffColorPicker', c.binary_sensor_off_color || '#2a2a2a');
 
     // Temperature
-    setVal('cfgTempMin', c.temperature_min != null ? c.temperature_min : '');
-    setVal('cfgTempMax', c.temperature_max != null ? c.temperature_max : '');
+    setVal('cfgTempMin', c.temperature_min ?? (Array.isArray(c.temperature_range)?c.temperature_range[0]:c.temperature_range?.min) ?? '');
+    setVal('cfgTempMax', c.temperature_max ?? (Array.isArray(c.temperature_range)?c.temperature_range[1]:c.temperature_range?.max) ?? '');
 
     // Glow settings
     const g = c.glow || {};
@@ -10621,6 +13569,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const csEl = root.getElementById('cfgGlowCustomShape');
     if (csEl) csEl.value = g.custom_shape ? g.custom_shape.map(p => p[0] + ', ' + p[1]).join('\n') : '';
     setVal('cfgGlowFalloff', g.falloff || 'smooth');
+    setVal('cfgGlowGradient',(g.gradient_stops||[]).map(p=>p.join(', ')).join('\n'));
     setVal('cfgGlowDirection', g.direction != null ? g.direction : '');
     setVal('cfgGlowSpread', g.spread != null ? g.spread : '');
     setVal('cfgGlowLength', g.length != null ? g.length : '');
@@ -10656,11 +13605,19 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgShowIcons: c.show_entity_icons !== false,
       cfgIconOnly: c.icon_only_mode || false,
       cfgLiveColors: c.show_live_colors || false,
+      cfgMatchingScenes: c.show_matching_scenes === true || (c.show_matching_scenes == null && c.show_save_scene === true),
+      cfgShuffleColors: c.shuffle_colors !== false,
       cfgAdaptiveEnabled: c.adaptive_lighting === true || !!(c.adaptive_lighting && typeof c.adaptive_lighting === 'object' && c.adaptive_lighting.enabled === true),
       cfgAdaptiveTurnOn: !!(c.adaptive_lighting && typeof c.adaptive_lighting === 'object' && c.adaptive_lighting.turn_on_lights),
+      cfgAdaptiveBrightness:alObj.adapt_brightness!==false,
+      cfgAdaptiveColor:alObj.adapt_color!==false,
+      cfgAdaptiveRGB:alObj.prefer_rgb_color===true,
+      cfgAdaptiveClear:alObj.clear_manual_control!==false,
       cfgShowPowerButton: c.show_power_button !== false,
       cfgAlwaysControls: c.always_show_controls || false,
       cfgControlsBelow: c.controls_below !== false,
+      cfgFloatingDraggable: c.floating_controls_draggable===true,
+      cfgFloatingHideSelection: c.floating_controls_hide_during_selection!==false,
       cfgSwitchTap: c.switch_single_tap || false,
       cfgUndo: c.undo === true,
       cfgUndoExternal: c.undo_external !== false,
@@ -10668,8 +13625,17 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgGroupDiamond: c.group_diamond !== false,
       cfgLightTap: c.light_single_tap || false,
       cfgCanvasTouchScroll: c.canvas_touch_scroll !== false,
+      cfgRoomTap: c.tap_room_to_select === true,
+      cfgAutoRooms:c.auto_room_detection===true,
+      cfgFloatingAutoPlace:c.floating_controls_auto_place===true,
+      cfgBgAutoAspect: c.background_image?.auto_aspect===true,
+      cfgMultiSelect:c.show_multi_select===true,
+      cfgRelativeBrightness:c.relative_brightness===true,
+      cfgSaveScene:c.show_save_scene!==false,
       cfgThemeGlass: !!(c.theme && c.theme.glass),
       cfgGlowEnabled: !!(g.enabled),
+      cfgDynamicDoors: c.dynamic_doors===true,
+      cfgSharedAdaptive: c.shared_field_adaptive!==false,
       cfgGlowScaleBrightness: g.scale_with_brightness !== false,
     };
     const setChecked = () => {
@@ -10697,8 +13663,730 @@ class SpatialLightColorCardEditor extends HTMLElement {
     });
   }
 
+
+
+
+  _openSetupWizard() {
+    const C=SpatialLightColorCard,root=this.shadowRoot,esc=v=>this._esc(v??'');
+    if(root.querySelector('dialog[open]'))return;
+    this._setupOffered=true;
+    const first=this._config.setup_pending===true||(!(this._config.entities||[]).length&&!this._config.floorplan_geometry&&!this._config.easy_floorplan_source);
+    const modes=[
+      ['areas','Arrange by Home Assistant areas','Recommended · use your existing rooms, no drawing needed.'],
+      ['link','Link an Easy Floorplan','Keep geometry and device positions synchronized.'],
+      ['image','Upload a floor plan','Choose an image, then tap to place your lights.'],
+      ['draw','Draw a floor plan','Draw walls or rooms, then place your lights.'],
+      ['blank','Freeform canvas','Start with lights automatically arranged on a simple canvas.']
+    ];
+    const dialog=document.createElement('dialog');dialog.className='setup-dialog';dialog.setAttribute('aria-label','Set up Spatial Lights');
+    dialog.innerHTML='<div class="setup-top"><strong>Set up Spatial Lights</strong><button type="button" data-setup-close aria-label="Close setup">×</button></div>'+
+      '<div class="setup-steps" aria-label="Setup progress">'+['Layout','Lights / plan','Review'].map((v,i)=>'<span data-setup-step="'+(i+1)+'">'+(i+1)+'. '+v+'</span>').join('')+'</div>'+
+      '<section data-setup-page="1"><h3>How is your home arranged?</h3><p class="setup-description">Pick the easiest way to start. You can refine the layout later.</p><div class="setup-options">'+modes.map(([id,title,desc])=>'<button type="button" data-setup-mode="'+id+'"><strong>'+esc(title)+'</strong><small>'+esc(desc)+'</small></button>').join('')+'</div></section>'+
+      '<section data-setup-page="2" hidden><h3 id="setupFieldsHeading"></h3><p class="setup-description" id="setupFieldsDescription"></p><div class="setup-fields"></div></section>'+
+      '<section data-setup-page="3" hidden><h3>Ready to set up?</h3><p class="setup-description" id="setupReview"></p><div class="setup-preview" id="setupPreview" hidden></div>'+
+      (first?'<div class="setup-review-options"><label><input id="setupGlows" type="checkbox" checked><span>Show light glows<small>See colors spread across the plan; you can adjust the appearance later.</small></span></label><label><input id="setupUndo" type="checkbox" checked><span>Undo and redo light changes</span></label><label><input id="setupMultiSelect" type="checkbox"><span>Show optional multi-select button<small>Tap to add or remove lights individually.</small></span></label><label><input id="setupScenes" type="checkbox" checked><span>Show matching scenes and allow saving scenes</span></label></div>':'<p class="setup-description">Your existing control and appearance preferences will be retained.</p>')+'</section>'+
+      '<p class="setup-message" role="status"></p><div class="setup-bottom"><button type="button" id="setupBack" hidden>Back</button><button data-setup-close type="button">Cancel</button><button type="button" id="setupApply" class="setup-primary">Continue</button></div>';
+    root.appendChild(dialog);
+    const q=k=>dialog.querySelector(k),fields=q('.setup-fields'),message=q('.setup-message'),apply=q('#setupApply');
+    let step=1,mode='areas',imageData=null,imageUrl='',source=null,linkedPreview=null,loading=false,modeVersion=0,fileVersion=0,linkRequest=0,renderedMode=null;
+    const states=this._hass?.states||{},registry=this._hass?.entities||{},devices=this._hass?.devices||{},areaMap=this._hass?.areas||{};
+    const available=Object.keys(states).filter(id=>id.startsWith('light.')&&!Array.isArray(states[id]?.attributes?.entity_id)&&!states[id]?.attributes?.is_hue_group&&registry[id]?.platform!=='group').sort();
+    const chosen=new Set(first?available:available.filter(id=>(this._config.entities||[]).includes(id)));
+    if(!chosen.size&&first)available.forEach(id=>chosen.add(id));
+    const setMessage=m=>message.textContent=m;
+    const groupKey=id=>registry[id]?.area_id||devices[registry[id]?.device_id]?.area_id||'__unassigned__';
+    const groups=new Map();for(const id of available){const area=groupKey(id);if(!groups.has(area))groups.set(area,[]);groups.get(area).push(id);}
+    const groupName=area=>areaMap[area]?.name||(area==='__unassigned__'?'Unassigned':area);
+    const groupEntries=[...groups].sort((a,b)=>groupName(a[0]).localeCompare(groupName(b[0])));
+    const lightsHtml=()=>'<label>Search lights<input id="setupLightSearch" type="search" placeholder="Name or entity ID"></label><label><input id="setupAll" type="checkbox"> Select all <span id="setupCount"></span></label><div class="setup-light-list">'+groupEntries.map(([area,ids],i)=>'<details open data-setup-area="'+i+'"><summary><label><input type="checkbox" data-setup-area-check="'+i+'"> '+esc(groupName(area))+' · '+ids.length+'</label></summary>'+ids.map(id=>'<label data-setup-light-row><input type="checkbox" name="setupLight" value="'+esc(id)+'">'+esc(states[id]?.attributes?.friendly_name||id)+(states[id]?.state==='unavailable'?' (unavailable)':'')+'</label>').join('')+'</details>').join('')+'</div>';
+    const syncLights=()=>{
+      fields.querySelectorAll('[name=setupLight]').forEach(c=>c.checked=chosen.has(c.value));
+      const all=q('#setupAll');if(all){all.checked=available.length>0&&chosen.size===available.length;all.indeterminate=chosen.size>0&&chosen.size<available.length;}
+      fields.querySelectorAll('[data-setup-area-check]').forEach(c=>{const ids=groupEntries[Number(c.dataset.setupAreaCheck)][1],n=ids.filter(id=>chosen.has(id)).length;c.checked=n===ids.length;c.indeterminate=n>0&&n<ids.length;});
+      if(q('#setupCount'))q('#setupCount').textContent='('+chosen.size+' of '+available.length+')';
+      updateContinue();
+    };
+    const bindLights=()=>{
+      q('#setupAll')?.addEventListener('change',e=>{available.forEach(id=>e.target.checked?chosen.add(id):chosen.delete(id));syncLights();});
+      fields.querySelectorAll('[data-setup-area-check]').forEach(c=>c.onchange=()=>{groupEntries[Number(c.dataset.setupAreaCheck)][1].forEach(id=>c.checked?chosen.add(id):chosen.delete(id));syncLights();});
+      fields.querySelectorAll('[name=setupLight]').forEach(c=>c.onchange=()=>{c.checked?chosen.add(c.value):chosen.delete(c.value);syncLights();});
+      q('#setupLightSearch')?.addEventListener('input',e=>{
+        const needle=e.target.value.trim().toLowerCase();
+        fields.querySelectorAll('[data-setup-light-row]').forEach(row=>{const c=row.querySelector('input');row.hidden=!row.textContent.toLowerCase().includes(needle)&&!c.value.includes(needle);});
+        fields.querySelectorAll('[data-setup-area]').forEach(el=>{el.hidden=![...el.querySelectorAll('[data-setup-light-row]')].some(row=>!row.hidden);});
+      });
+      syncLights();
+    };
+    const readImage=uri=>new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve({w:img.naturalWidth,h:img.naturalHeight});img.onerror=()=>reject(Error('Could not load this image'));img.src=uri;});
+    function updateContinue(){
+      apply.disabled=loading||(step===2&&(mode==='link'?!source:!chosen.size||(mode==='image'&&!imageData&&!imageUrl.trim())));
+    }
+    const showStep=n=>{
+      step=n;setMessage('');dialog.querySelectorAll('[data-setup-page]').forEach(el=>el.hidden=Number(el.dataset.setupPage)!==step);
+      dialog.querySelectorAll('[data-setup-step]').forEach(el=>{if(Number(el.dataset.setupStep)===step)el.setAttribute('aria-current','step');else el.removeAttribute('aria-current');});
+      q('#setupBack').hidden=step===1;
+      apply.textContent=step===3?(mode==='draw'?'Draw your plan':mode==='image'?'Place lights':'Finish setup'):'Continue';
+      if(step===2&&renderedMode!==mode)renderFields();
+      if(step===3)renderReview();
+      updateContinue();
+    };
+    const renderFields=()=>{
+      renderedMode=mode;
+      const version=++modeVersion;
+      if(mode==='link'){
+        q('#setupFieldsHeading').textContent='Find your existing floor plan';
+        q('#setupFieldsDescription').textContent='Select an Easy Floorplan card and floor from a saved dashboard.';
+        fields.innerHTML='<label>Dashboard URL path<input id="setupDashboard" value="'+esc(window.location.pathname.split('/').filter(Boolean)[0]||'lovelace')+'"></label><button type="button" id="setupFind">Find floor plans</button><label>Source<select id="setupSource" disabled></select></label><label>Floor<select id="setupFloor" disabled></select></label>';
+        source=null;linkedPreview=null;
+        q('#setupFind').onclick=async()=>{
+          const request=++linkRequest,valid=()=>dialog.isConnected&&modeVersion===version&&linkRequest===request;
+          const dashboard=q('#setupDashboard').value.trim().replace(/^\/+|\/+$/g,''),normalized=dashboard==='lovelace'?null:dashboard;
+          const select=q('#setupSource'),floor=q('#setupFloor');select.replaceChildren();floor.replaceChildren();select.disabled=true;floor.disabled=true;source=null;linkedPreview=null;updateContinue();setMessage('Finding floor plans…');
+          try{
+            const raw=await this._hass.callWS({type:'lovelace/config',url_path:normalized||null});if(!valid())return;
+            const options=(raw.views||[]).flatMap((v,i)=>C.findEasyFloorplanCards(v).map((c,j)=>({...c,view:v.path||String(i),card_index:j,label:(v.title||v.path||i)+' / '+c.label})));
+            if(!options.length){setMessage('No Easy Floorplan cards found. Try another dashboard or go back to choose a different layout.');return;}
+            options.forEach((c,i)=>{const o=document.createElement('option');o.value=i;o.textContent=c.label;select.appendChild(o);});select.disabled=false;
+            const update=()=>{
+              const c=options[Number(select.value)];floor.replaceChildren();const fs=C.easyFloorplanFloors(c.config);
+              fs.forEach((f,i)=>{const o=document.createElement('option');o.value=i;o.textContent=f.name||f.id||'Floor '+(i+1);floor.appendChild(o);});floor.disabled=false;
+              const sync=()=>{const selected=fs[Number(floor.value)];source=null;linkedPreview=null;if(selected){try{linkedPreview=C.importEasyFloorplan(c.config,selected.id,this._config).config;source={...(normalized?{dashboard:normalized}:{}),view:c.view,card_index:c.card_index,...(selected.id!=null?{floor:selected.id}:{})};}catch(err){setMessage(String(err.message||err));}}updateContinue();};
+              floor.onchange=sync;sync();
+            };select.onchange=update;update();setMessage(options.length+' floor plan(s) found.');
+          }catch(err){if(valid())setMessage('Could not read dashboard: '+String(err.message||err));}
+        };q('#setupFind').click();
+      }else{
+        q('#setupFieldsHeading').textContent=mode==='image'?'Choose an image and lights':'Which lights do you want to control?';
+        q('#setupFieldsDescription').textContent='Select whole areas or individual lights. You can add or remove lights later.';
+        fields.innerHTML=(mode==='image'?'<label>Image URL<input id="setupImageUrl" placeholder="/local/floorplan.png" value="'+esc(imageUrl)+'"></label><label>Or choose a PNG, JPG or WebP file<input id="setupImageFile" type="file" accept="image/png,image/jpeg,image/webp"></label><p class="sublabel">Files up to 2 MB are embedded in the card configuration; a /local URL is preferable for large plans.</p>':'')+lightsHtml();
+        bindLights();
+        if(mode==='image'){
+          q('#setupImageUrl').oninput=e=>{imageUrl=e.target.value;imageData=null;fileVersion++;loading=false;updateContinue();};
+          q('#setupImageFile').onchange=e=>{
+            const file=e.target.files?.[0],request=++fileVersion;imageData=null;
+            if(!file){loading=false;updateContinue();return;}
+            if(file.size>2000000){setMessage('Choose a smaller image or use a URL.');loading=false;updateContinue();return;}
+            loading=true;updateContinue();
+            const reader=new FileReader(),valid=()=>dialog.isConnected&&modeVersion===version&&fileVersion===request;
+            reader.onload=()=>{if(valid()){imageData=reader.result;imageUrl='';q('#setupImageUrl').value='';loading=false;setMessage('Image selected.');updateContinue();}};
+            reader.onerror=()=>{if(valid()){loading=false;setMessage('Could not read the image file.');updateContinue();}};
+            reader.readAsDataURL(file);
+          };
+        }
+      }
+    };
+    const renderReview=()=>{
+      const plan=mode==='areas'?C.areaSetupLayout(this._hass,[...chosen]):mode==='link'?linkedPreview:null;
+      const count=mode==='link'?plan?.entities?.length||0:chosen.size;
+      q('#setupReview').textContent=modes.find(v=>v[0]===mode)[1]+' · '+count+' '+(count===1?'light / entity':'lights / entities')+'. '+(mode==='draw'?'Next: draw the plan, then place your lights.':mode==='image'?'Next: tap the physical location of each light.':mode==='areas'?'Your lights will already be arranged in rooms.':'You can edit the result later.');
+      const preview=q('#setupPreview');preview.hidden=!plan?.floorplan_geometry;
+      if(!preview.hidden){
+        const p=C.normalizeImportedPlan(plan.floorplan_geometry),f=C.importedPlanFrame(p);
+        const html=C.prototype._renderImportedPlan.call({_escapeHtml:esc},p);
+        const dots=Object.values(plan.positions||{}).map(v=>'<circle cx="'+Number(v.x)*f.W/100+'" cy="'+Number(v.y)*f.H/100+'" r="9" fill="#f5c977" stroke="#715624" stroke-width="1.5"/>').join('');
+        preview.innerHTML=html.replace('</svg>',dots+'</svg>');
+      }
+    };
+    const choose=id=>{
+      if(mode!==id){mode=id;renderedMode=null;modeVersion++;loading=false;}
+      dialog.querySelectorAll('[data-setup-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.setupMode===mode)));
+      updateContinue();
+    };
+    dialog.querySelectorAll('[data-setup-mode]').forEach(b=>b.onclick=()=>choose(b.dataset.setupMode));
+    dialog.querySelectorAll('[data-setup-close]').forEach(b=>b.onclick=()=>dialog.close());
+    q('#setupBack').onclick=()=>{if(!loading&&step>1)showStep(step-1);};
+    apply.onclick=async()=>{
+      if(loading||apply.disabled)return;
+      if(step<3){showStep(step+1);return;}
+      const ids=available.filter(id=>chosen.has(id));
+      let next={...this._config};
+      if(first){
+        const glow=q('#setupGlows').checked,scenes=q('#setupScenes').checked;
+        next={...next,undo:q('#setupUndo').checked,show_matching_scenes:scenes,show_save_scene:scenes,show_live_colors:true,selection_shape:'hold_lasso',show_multi_select:!!q('#setupMultiSelect').checked,tap_room_to_select:true,auto_room_detection:true,floating_controls_auto_place:true,
+          ...(glow?{glow_renderer:'shared',glow:{enabled:true,shape:'round',width:'18%',length:'18%',intensity:.7,scale_with_brightness:true}}:{glow:{...next.glow,enabled:false}})};
+      }
+      next.glow_walls=[];next.canvas_elements=[];delete next.selection_zones;
+      delete next.setup_pending;delete next.easy_floorplan_source;delete next.easy_floorplan;delete next.easy_floorplan_floor;delete next.floorplan_geometry;delete next.background_image;delete next.aspect_ratio;
+      if(!first&&((this._config.entities||[]).length||this._config.floorplan_geometry||this._config.easy_floorplan_source)&&!window.confirm('Replace this card’s existing layout?'))return;
+      if(mode==='link'){if(!source)return;next={...next,entities:[],positions:{},easy_floorplan_source:source};}
+      else if(mode==='areas'){const layout=C.areaSetupLayout(this._hass,ids);next={...next,...layout,tap_room_to_select:first?true:(this._config.tap_room_to_select??true)};}
+      else{
+        next.entities=ids;next.positions={};
+        if(mode==='image'){
+          const uri=imageUrl.trim()||imageData;if(!uri){setMessage('Choose an image or enter its URL.');return;}
+          loading=true;updateContinue();
+          try{const ratio=await readImage(uri);if(!dialog.isConnected)return;next.background_image={url:uri,auto_aspect:true,size:'contain'};next.aspect_ratio=ratio.w+':'+ratio.h;}
+          catch(err){setMessage(String(err.message||err));return;}finally{loading=false;updateContinue();}
+        }
+      }
+      if(!next.entities.includes(next.default_entity))delete next.default_entity;
+      dialog.close();
+      if(mode==='image'||mode==='draw'){this._openGeometryEditor(mode==='image'?'place':'wall',next,{mode});return;}
+      this._config=next;this._fireConfigChanged();this._render();
+    };
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});choose(mode);showStep(1);dialog.showModal();
+  }
+
+  _openGeometryEditor(initialMode='move',baseConfig=this._config,guided=null) {
+    if(baseConfig.easy_floorplan_source||this.shadowRoot.querySelector('.geometry-editor-dialog[open]'))return;
+    const root=this.shadowRoot,C=SpatialLightColorCard,esc=v=>this._esc(v??'');
+    let draft=C.geometryEditorDraft(baseConfig),undo=[],redo=[],selected=null,mode=initialMode,drag=null,vertices=[];
+    let placementId='',identifying=false;
+    const clone=v=>JSON.parse(JSON.stringify(v));
+    const dialog=document.createElement('dialog');
+    dialog.className='geometry-editor-dialog';
+    dialog.setAttribute('aria-label','Floor geometry editor');
+    dialog.innerHTML='<div class="geometry-editor-top"><strong>Floor geometry</strong><div><button type="button" data-ge-action="undo">Undo</button><button type="button" data-ge-action="redo">Redo</button><button type="button" data-ge-action="cancel">Cancel</button><button type="button" data-ge-action="apply" class="ge-primary">'+(guided?'Finish setup':'Apply')+'</button></div></div>'+
+      (guided?'<div class="geometry-setup-progress"><div><strong id="geSetupStep"></strong><small id="geSetupHelp"></small></div><button type="button" id="geSetupNext" class="ge-primary">Next: place lights</button></div>':'')+
+      '<div class="geometry-toolbar" role="toolbar" aria-label="Drawing tools">'+
+      [['move','Select / move'],['pan','Pan'],['wall','Wall'],['door','Door'],['room','Room'],['polygon','Polygon room'],['furniture','Furniture'],['label','Add label'],['light','Add light'],['place','Place lights']].map(([id,label])=>'<button type="button" data-ge-mode="'+id+'">'+label+'</button>').join('')+
+      '<label><input type="checkbox" id="geSnap" checked> Snap</label><button type="button" data-ge-action="finish" hidden>Finish room</button><button type="button" data-ge-action="delete">Delete</button><button type="button" data-ge-action="check">Check plan</button><div class="geometry-zoom"><button type="button" data-ge-action="zoom-out" aria-label="Zoom out">−</button><button type="button" data-ge-action="fit">Fit</button><button type="button" data-ge-action="zoom-in" aria-label="Zoom in">+</button></div></div>'+
+      '<div class="geometry-placement" hidden><label for="gePlacementSelect" id="gePlacementProgress"></label><select id="gePlacementSelect" aria-label="Light to place"></select><button type="button" id="geIdentify" title="Request a native short flash; device behavior varies">Flash</button><button type="button" id="gePlacementSkip">Next</button><small id="gePlacementHint" role="status"></small></div>'+
+      '<div class="geometry-editor-body"><div class="geometry-workspace"><div class="geometry-plan"><div class="geometry-drawing"></div><svg class="geometry-hit" aria-label="Editable plan"><g></g></svg></div><p class="geometry-message" role="status"></p></div>'+
+      '<aside class="geometry-inspector"><div id="geToolSettings"></div><div id="geInspector"></div><details class="advanced-fields"><summary>Plan appearance & bounds</summary><div id="gePlanSettings"></div></details><div id="geCheck"></div></aside></div>';
+    root.appendChild(dialog);
+    const q=sel=>dialog.querySelector(sel),stage=q('.geometry-plan'),svg=q('.geometry-hit'),hit=svg.querySelector('g'),msg=q('.geometry-message'),workspace=q('.geometry-workspace');
+    let zoom=1,pan=null,checkOpen=false;
+    const setZoom=(value,cx,cy)=>{
+      const rect=stage.getBoundingClientRect(),wr=workspace.getBoundingClientRect();
+      const x=cx??wr.left+wr.width/2,y=cy??wr.top+wr.height/2;
+      const fx=(x-rect.left)/Math.max(1,rect.width),fy=(y-rect.top)/Math.max(1,rect.height);
+      zoom=Math.max(1,Math.min(8,value));
+      stage.style.width=(zoom*100)+'%';stage.style.maxWidth='none';
+      const after=stage.getBoundingClientRect();
+      workspace.scrollLeft+=(after.left+fx*after.width)-x;workspace.scrollTop+=(after.top+fy*after.height)-y;
+      if(zoom===1){workspace.scrollLeft=0;workspace.scrollTop=0;}
+      q('[data-ge-action="fit"]').textContent=zoom===1?'Fit':Math.round(zoom*100)+'%';
+    };
+    workspace.addEventListener('wheel',e=>{
+      if(e.ctrlKey||e.metaKey){e.preventDefault();if(!drag&&!pan)setZoom(zoom*Math.exp(-e.deltaY*.002),e.clientX,e.clientY);}
+    },{passive:false});
+    const setMessage=t=>{msg.textContent=t;};
+    const getList=k=>k==='light'?draft.lights:draft.plan[k];
+    const object=()=>selected?getList(selected.kind)?.[selected.index]:null;
+    const save=before=>{
+      if(JSON.stringify(before)===JSON.stringify(draft))return;
+      undo.push(before);if(undo.length>80)undo.shift();redo=[];
+    };
+    const actionButton=id=>q('[data-ge-action="'+id+'"]');
+    const toolModes={move:'Drag a light, wall, door, room or piece of furniture; select walls or rooms to move their handles.',pan:'Drag to pan; use + / − or Ctrl-wheel to zoom.',
+      wall:'Drag from one wall endpoint to the other.',
+      door:'Tap near a wall to place a door. Bind a contact or cover in the inspector.',
+      room:'Drag a rectangle to create a room selection area.',
+      polygon:'Tap the room vertices, then Finish room.',
+      furniture:'Choose a symbol and tap the plan to place it.',
+      label:'Tap the plan to add a text label. Edit its text and appearance in the inspector.',
+      light:'Choose or enter an entity, then tap the plan to place it.',
+      place:'Choose a light above, optionally flash it, then tap its physical location.'};
+    const frame=()=>C.importedPlanFrame(draft.plan);
+    const snap=(p,ends=false)=>{
+      if(!q('#geSnap').checked)return p;
+      if(ends){
+        let best=null,d=18;
+        for(const [index,w] of draft.plan.walls.entries())for(const end of [1,2]){
+          if(drag&&!drag.draw&&selected?.kind==='walls'&&selected.index===index&&(drag.handle===undefined||Number(drag.handle)===end))continue;
+          const x=w['x'+end],y=w['y'+end];
+          const z=Math.hypot(p.x-x,p.y-y);if(z<d){d=z;best={x,y};}
+        }
+        if(best)return best;
+      }
+      return {x:Math.round(p.x/10)*10,y:Math.round(p.y/10)*10};
+    };
+    const point=e=>{
+      const matrix=hit.getScreenCTM();
+      if(!matrix)return {x:0,y:0};
+      const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;
+      const v=p.matrixTransform(matrix.inverse());
+      return {x:Math.max(0,Math.min(draft.plan.width,v.x)),y:Math.max(0,Math.min(draft.plan.height,v.y))};
+    };
+    const doorAt=(p,length=80)=>{
+      const w=C.nearestGeometryWall(draft.plan,p.x,p.y,Math.max(30,Math.min(draft.plan.width,draft.plan.height)*.05));
+      if(!w)return null;
+      const l=Math.max(4,Math.min(length,w.len)),t=Math.max(l/2/w.len,Math.min(1-l/2/w.len,w.t));
+      return {x:w.wall.x1+(w.wall.x2-w.wall.x1)*t,y:w.wall.y1+(w.wall.y2-w.wall.y1)*t,length:l,angle:w.angle};
+    };
+    const placementLights=()=>draft.lights.filter(l=>l.id.startsWith('light.'));
+    const renderPlacement=()=>{
+      const panel=q('.geometry-placement');panel.hidden=mode!=='place';if(panel.hidden)return;
+      const all=placementLights(),pending=C.geometryPlacementQueue(draft);
+      if(!all.some(l=>l.id===placementId))placementId=pending[0]||'';
+      const select=q('#gePlacementSelect');
+      const options='<option value="">Choose a light…</option>'+all.map(l=>'<option value="'+esc(l.id)+'">'+esc((l.placementPending?'○ ':'✓ ')+(this._hass?.states?.[l.id]?.attributes?.friendly_name||l.id)+' ('+l.id+')')+'</option>').join('');
+      if(select.dataset.options!==options){select.innerHTML=options;select.dataset.options=options;}
+      select.value=placementId;
+      q('#gePlacementProgress').textContent=(all.length-pending.length)+' / '+all.length+' placed';
+      q('#geIdentify').disabled=identifying||!C.geometryIdentifyService(this._hass,placementId)||typeof this._hass?.callService!=='function';
+      q('#gePlacementSkip').disabled=!pending.length;
+      q('#gePlacementHint').textContent=placementId?'Tap the plan to place this light. '+(q('#geIdentify').disabled?'Native flash unavailable or in progress.':'Flash is optional; behavior varies by device.'):(pending.length?'Choose a light to continue.':'All lights placed. Choose one to reposition it, or Apply.');
+    };
+    q('#gePlacementSelect').onchange=e=>{placementId=e.target.value;renderPlacement();};
+    q('#gePlacementSkip').onclick=()=>{
+      const ids=C.geometryPlacementQueue(draft);placementId=ids[(ids.indexOf(placementId)+1)%ids.length]||'';renderPlacement();
+    };
+    q('#geIdentify').onclick=async()=>{
+      if(identifying||!placementId)return;
+      const id=placementId;identifying=true;renderPlacement();
+      try{const ok=await C.identifyGeometryLight(this._hass,id);if(dialog.isConnected)setMessage(ok?'Flash requested for '+id+'.':'Native flash is unavailable for '+id+'.');}
+      catch(err){if(dialog.isConnected)setMessage('Flash failed: '+String(err?.message||err));}
+      finally{identifying=false;if(dialog.isConnected)renderPlacement();}
+    };
+    const draw=()=>{
+      const f=frame();stage.style.aspectRatio=f.W+' / '+f.H;
+      svg.setAttribute('viewBox','0 0 '+f.W+' '+f.H);svg.setAttribute('preserveAspectRatio','none');hit.setAttribute('transform',f.transform);
+      q('.geometry-drawing').innerHTML=C.prototype._renderImportedPlan.call({_escapeHtml:esc},draft.plan);
+      const p=draft.plan,active=(k,i)=>selected?.kind===k&&selected?.index===i;
+      const data=(k,i,extra='')=>' data-ge-kind="'+k+'" data-ge-index="'+i+'" '+extra;
+      let html='';
+      p.areas.forEach((a,i)=>{html+='<polygon points="'+a.points.map(v=>v.x+','+v.y).join(' ')+'" fill="'+(active('areas',i)?'rgba(0,160,255,.15)':'transparent')+'" stroke="'+(active('areas',i)?'#03a9f4':'transparent')+'" stroke-width="3"'+data('areas',i)+'/>';});
+      p.walls.forEach((w,i)=>{html+='<line x1="'+w.x1+'" y1="'+w.y1+'" x2="'+w.x2+'" y2="'+w.y2+'" stroke="'+(active('walls',i)?'#03a9f4':'transparent')+'" stroke-width="18" stroke-linecap="round"'+data('walls',i)+'/>';});
+      p.furniture.forEach((v,i)=>{html+='<rect x="'+(-v.w/2)+'" y="'+(-v.h/2)+'" width="'+v.w+'" height="'+v.h+'" transform="translate('+v.x+' '+v.y+') rotate('+v.angle+')" fill="'+(active('furniture',i)?'rgba(0,160,255,.15)':'transparent')+'" stroke="'+(active('furniture',i)?'#03a9f4':'transparent')+'" stroke-width="3"'+data('furniture',i)+'/>';});
+      p.openings.forEach((v,i)=>{html+='<line x1="'+(-v.length/2)+'" y1="0" x2="'+v.length/2+'" y2="0" transform="translate('+v.x+' '+v.y+') rotate('+v.angle+')" stroke="'+(active('openings',i)?'#03a9f4':'rgba(0,160,255,.13)')+'" stroke-width="20" stroke-linecap="round"'+data('openings',i)+'/>';});
+      p.texts.forEach((v,i)=>{html+='<circle cx="'+v.x+'" cy="'+v.y+'" r="14" fill="'+(active('texts',i)?'#03a9f4':'transparent')+'"'+data('texts',i)+'/>';});
+      draft.lights.forEach((v,i)=>{
+        if(mode==='place'&&v.placementPending)return;
+        html+='<g'+data('light',i)+(v.placementPending?' opacity=".45"':'')+'><circle cx="'+v.x+'" cy="'+v.y+'" r="15" fill="'+(active('light',i)?'#03a9f4':'#f7dca7')+'" stroke="#5b5361" stroke-width="2"/><text x="'+v.x+'" y="'+(v.y+29)+'" font-size="13" fill="currentColor" stroke="var(--card-background-color,#fff)" stroke-width="3" paint-order="stroke" text-anchor="middle" pointer-events="none">'+esc(v.id.split('.')[1])+'</text></g>';
+      });
+      const obj=object();
+      if(obj&&selected.kind==='walls'){
+        for(const end of [1,2])html+='<circle cx="'+obj['x'+end]+'" cy="'+obj['y'+end]+'" r="9" fill="#03a9f4" stroke="white" stroke-width="2"'+data('walls',selected.index,'data-ge-handle="'+end+'"')+'/>';
+      }
+      if(obj&&selected.kind==='areas')obj.points.forEach((v,i)=>{html+='<circle cx="'+v.x+'" cy="'+v.y+'" r="8" fill="#03a9f4" stroke="white" stroke-width="2"'+data('areas',selected.index,'data-ge-handle="'+i+'"')+'/>';});
+      if(vertices.length)html+='<polyline points="'+vertices.map(p=>p.x+','+p.y).join(' ')+'" fill="none" stroke="#03a9f4" stroke-width="3"/>'+vertices.map(v=>'<circle cx="'+v.x+'" cy="'+v.y+'" r="6" fill="#03a9f4"/>').join('');
+      if(drag&&drag.draw){
+        const a=drag.start,b=drag.end||a;
+        html+=drag.draw==='wall'?'<line x1="'+a.x+'" y1="'+a.y+'" x2="'+b.x+'" y2="'+b.y+'" stroke="#03a9f4" stroke-width="6" stroke-dasharray="8 4"/>':'<rect x="'+Math.min(a.x,b.x)+'" y="'+Math.min(a.y,b.y)+'" width="'+Math.abs(a.x-b.x)+'" height="'+Math.abs(a.y-b.y)+'" fill="rgba(0,160,255,.15)" stroke="#03a9f4" stroke-width="3"/>';
+      }
+      hit.innerHTML=html;
+      renderPlacement();
+      if(guided){
+        const placing=mode==='place',isDraw=guided.mode==='draw';
+        q('#geSetupStep').textContent=placing?(isDraw?'5. Place your lights':'4. Place your lights'):'4. Draw your floor plan';
+        q('#geSetupHelp').textContent=placing?'Select a fixture, optionally flash it, then tap its location. Finish setup when ready.':'Drag to draw walls, add optional rooms or doors, then place your lights.';
+        q('#geSetupNext').hidden=placing;
+      }
+      actionButton('undo').disabled=!undo.length;actionButton('redo').disabled=!redo.length;actionButton('delete').disabled=!object();
+      actionButton('finish').hidden=mode!=='polygon';actionButton('finish').disabled=vertices.length<3;
+      dialog.querySelectorAll('[data-ge-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.geMode===mode)));
+    };
+    const input=(key,label,value,type='number')=>'<label>'+label+'<input data-ge-field="'+key+'" type="'+type+'" '+(type==='number'?'step="any" ':'')+'value="'+esc(value)+'"></label>';
+    const select=(key,label,value,options)=>'<label>'+label+'<select data-ge-field="'+key+'">'+options.map(v=>'<option value="'+esc(v)+'" '+(v===value?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>';
+    const entityList=Object.keys(this._hass?.states||{}).filter(id=>/^(light|switch|binary_sensor|cover|input_boolean|scene)\./.test(id)).sort();
+    const renderCheck=()=>{
+      const panel=q('#geCheck');if(!checkOpen){panel.replaceChildren();return;}
+      const issues=C.checkGeometryDraft(draft);
+      panel.innerHTML='<strong>Plan check</strong>'+(issues.length?issues.map((issue,i)=>'<div class="ge-check-issue"><span>'+esc(issue.label)+'</span>'+(issue.fix?'<button type="button" data-ge-repair="'+i+'">'+(issue.kind==='gap'?'Join':'Remove')+'</button>':'')+'</div>').join(''):'<p>No obvious geometry problems.</p>');
+      panel.querySelectorAll('[data-ge-repair]').forEach(b=>b.onclick=()=>{
+        const before=clone(draft);
+        if(C.repairGeometryIssue(draft,issues[Number(b.dataset.geRepair)])){selected=null;save(before);draw();inspector();}
+      });
+    };
+    const renderPlanSettings=()=>{
+      const p=draft.plan,el=q('#gePlanSettings');
+      const pick=(key,label,values)=>'<label>'+label+'<select data-plan-field="'+key+'">'+values.map(v=>'<option value="'+esc(v)+'" '+(String(p[key])===String(v)?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>';
+      const number=(key,label,min,max,step)=>'<label>'+label+'<input type="number" data-plan-field="'+key+'" value="'+esc(p[key])+'" min="'+min+'" max="'+max+'" step="'+step+'"></label>';
+      const embedded=p.image?.startsWith('data:');
+      el.innerHTML=pick('skin','Plan style',['default','odnetnin','pastel','tron'])+pick('appearance','Appearance',['normal','line-art'])+pick('rotation','Rotation (°)',[0,90,180,270])+number('width','Width (plan units)',1,100000,'any')+number('height','Height (plan units)',1,100000,'any')+'<small>Changing bounds does not move existing objects.</small><label>Background image URL<input type="text" data-plan-field="image" value="'+esc(embedded?'':p.image||'')+'" placeholder="'+(embedded?'Embedded image · enter URL to replace':'/local/floorplan.png')+'"></label>'+(p.image?'<button type="button" id="geRemoveImage">Remove background image</button>':'')+pick('imageFit','Image fit',['stretch','contain','cover'])+number('imageOpacity','Image opacity (0–1)',0,1,.05);
+      el.querySelectorAll('[data-plan-field]').forEach(input=>input.onchange=()=>{
+        const before=clone(draft),key=input.dataset.planField;let v=input.value;
+        if(['width','height','rotation','imageOpacity'].includes(key)){
+          v=Number(v);if(!Number.isFinite(v)||v<Number(input.min||0)||v>Number(input.max||100000))return;
+        }
+        if(key==='image'){
+          if(!v.trim()&&embedded)return;
+          const normalized=C.normalizeImportedPlan({...p,image:v.trim()});
+          if(v.trim()&&!normalized.image){setMessage('Use a valid image URL or /local path.');return;}
+          v=normalized.image;
+        }
+        p[key]=v;save(before);draw();inspector();
+      });
+      q('#geRemoveImage')?.addEventListener('click',()=>{const before=clone(draft);delete p.image;save(before);draw();inspector();});
+    };
+    const inspector=()=>{
+      renderCheck();renderPlanSettings();
+      const obj=object();let html='<strong>'+({walls:'Wall',openings:'Door / opening',areas:'Room',furniture:'Furniture',light:'Light',texts:'Label'}[selected?.kind]||'No object selected')+'</strong>';
+      if(obj){
+        const k=selected.kind;
+        if(k==='walls')html+=input('x1','Start X',obj.x1)+input('y1','Start Y',obj.y1)+input('x2','End X',obj.x2)+input('y2','End Y',obj.y2)+input('thickness','Thickness',obj.thickness||8)+select('kind','Type',obj.kind||'wall',['wall','railing'])+'<label><input type="checkbox" data-ge-field="divider" '+(obj.divider?'checked':'')+'> Divider</label>';
+        if(k==='areas')html+=input('name','Room name',obj.name,'text')+input('color','Fill colour',obj.color||'','text')+input('opacity','Opacity (0–1)',obj.opacity??.1)+input('borderColor','Border colour',obj.borderColor||'','text')+input('borderWidth','Border width',obj.borderWidth??1)+input('labelSize','Label size',obj.labelSize??16)+'<label><input type="checkbox" data-ge-field="showName" '+(obj.showName!==false?'checked':'')+'> Show room name</label>';
+        if(k==='openings')html+=select('type','Opening type',obj.type,['door','window','passage','skylight'])+select('motion','Motion',obj.motion||'swing',['swing','slide','roll','fixed'])+input('length','Width',obj.length)+input('angle','Angle',obj.angle)+
+          '<label>Door contact / cover<input type="text" list="geDoorEntities" data-ge-field="entity" value="'+esc(obj.entity)+'" placeholder="binary_sensor.door"></label><datalist id="geDoorEntities">'+entityList.filter(id=>/^(binary_sensor|cover)\./.test(id)).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist>'+
+          ['invert','flipH','flipV'].map(key=>'<label><input type="checkbox" data-ge-field="'+key+'" '+(obj[key]?'checked':'')+'> '+({invert:'Invert sensor',flipH:'Mirror hinge',flipV:'Mirror swing'}[key])+'</label>').join('');
+        if(k==='furniture')html+=select('type','Symbol',obj.type,[...new Set([obj.type,...Object.keys(C.EASY_FLOORPLAN_SYMBOLS),...Object.keys(draft.plan.symbols||{})])].sort())+input('w','Width',obj.w)+input('h','Depth',obj.h)+input('angle','Angle',obj.angle)+input('color','Colour',obj.color||'','text')+select('hand','Mirror',obj.hand||'right',['right','left']);
+        if(k==='light')html+='<span>'+esc(obj.id)+'</span>'+input('x','X',obj.x)+input('y','Y',obj.y);
+        if(k==='texts')html+=input('text','Text',obj.text,'text')+input('size','Size',obj.size)+input('angle','Angle',obj.angle)+input('color','Colour',obj.color||'','text');
+      }
+      q('#geInspector').innerHTML=html;
+      q('#geInspector').querySelectorAll('[data-ge-field]').forEach(el=>el.addEventListener('change',()=>{
+        const item=object(),key=el.dataset.geField;if(!item)return;
+        const before=clone(draft);
+        let val=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value.trim();
+        if(typeof val==='number'){
+          if(!Number.isFinite(val))return;
+          if(['w','h','length','thickness','size'].includes(key))val=Math.max(1,Math.min(100000,val));
+          if(key==='opacity')val=Math.max(0,Math.min(1,val));
+        }
+        if(key==='entity'&&val&&!/^(binary_sensor|cover)\.[a-z0-9_]+$/.test(val)){setMessage('Use a binary_sensor or cover entity ID.');inspector();return;}
+        if(['color','borderColor'].includes(key)&&val&&!/^(#[0-9a-f]{3,8}|[a-z]{1,24}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%+-]+\))$/i.test(val)){setMessage('Use a hex or ordinary CSS colour.');inspector();return;}
+        item[key]=val||((key==='entity'||key==='color')?undefined:val);
+        if(selected.kind==='light'&&['x','y'].includes(key))delete item.placementPending;
+        if(selected.kind==='openings'&&['entity','type','motion','invert'].includes(key))item.open=item.type==='passage'||(item.type==='door'&&item.motion==='swing'&&!item.entity&&!item.invert);
+        save(before);draw();inspector();
+      }));
+    };
+    const settings=()=>{
+      q('#geToolSettings').innerHTML=mode==='furniture'?'<label>New symbol<select id="geFurniture">'+[...new Set([...Object.keys(C.EASY_FLOORPLAN_SYMBOLS),...Object.keys(draft.plan.symbols||{})])].sort().map(v=>'<option '+(v==='sofa'?'selected':'')+' value="'+esc(v)+'">'+esc(v)+'</option>').join('')+'</select></label>':
+        mode==='light'?'<label>Light entity<input id="geLight" list="geLightEntities" placeholder="light.living_room"></label><datalist id="geLightEntities">'+entityList.filter(id=>/^light\./.test(id)).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist>':'';
+      setMessage(toolModes[mode]);draw();inspector();
+    };
+    const finishRoom=()=>{
+      if(vertices.length<3)return;const before=clone(draft);
+      draft.plan.areas.push({points:clone(vertices),name:'Room',showName:true,labelSize:16,opacity:.1,borderWidth:1});
+      selected={kind:'areas',index:draft.plan.areas.length-1};vertices=[];save(before);draw();inspector();
+    };
+    const addAt=p=>{
+      const before=clone(draft);
+      if(mode==='door'){
+        const at=doorAt(p);if(!at){setMessage('Tap closer to a wall.');return;}
+        draft.plan.openings.push({...at,type:'door',motion:'swing',open:true,flipH:false,flipV:false,invert:false});
+        selected={kind:'openings',index:draft.plan.openings.length-1};
+      }else if(mode==='furniture'){
+        const type=q('#geFurniture').value;draft.plan.furniture.push({...p,type,w:100,h:65,angle:0});selected={kind:'furniture',index:draft.plan.furniture.length-1};
+      }else if(mode==='label'){
+        draft.plan.texts.push({...p,text:'Label',size:16,angle:0});selected={kind:'texts',index:draft.plan.texts.length-1};
+      }else if(mode==='light'){
+        const id=q('#geLight').value.trim();if(!/^light\.[a-z0-9_]+$/.test(id)){setMessage('Choose or enter a light entity ID first.');return;}
+        let index=draft.lights.findIndex(v=>v.id===id);
+        if(index<0){index=draft.lights.length;draft.lights.push({id,...p});}else C.placeGeometryLight(draft,id,p);
+        selected={kind:'light',index};
+      }else if(mode==='place'){
+        if(!C.placeGeometryLight(draft,placementId,p)){setMessage('Choose a light first.');return;}
+        selected={kind:'light',index:draft.lights.findIndex(l=>l.id===placementId)};
+        placementId=C.geometryPlacementQueue(draft)[0]||'';
+      }
+      save(before);draw();inspector();
+    };
+    svg.addEventListener('pointerdown',e=>{
+      if(drag||pan)return;
+      if(mode==='pan'||e.button===1||e.ctrlKey||e.metaKey){
+        e.preventDefault();pan={id:e.pointerId,x:e.clientX,y:e.clientY,left:workspace.scrollLeft,top:workspace.scrollTop};
+        svg.setPointerCapture(e.pointerId);return;
+      }
+      if(e.button!==0)return;e.preventDefault();
+      const p=point(e),at=snap(p,mode==='wall');
+      if(mode==='polygon'){vertices.push(at);draw();return;}
+      if(['door','furniture','label','light','place'].includes(mode)){addAt(at);return;}
+      if(mode==='wall'||mode==='room'){
+        drag={id:e.pointerId,draw:mode,start:at,end:at,before:clone(draft)};svg.setPointerCapture(e.pointerId);draw();return;
+      }
+      const target=e.target.closest('[data-ge-kind]');
+      if(!target){selected=null;draw();inspector();return;}
+      selected={kind:target.dataset.geKind,index:Number(target.dataset.geIndex)};
+      const obj=object();if(!obj)return;
+      drag={id:e.pointerId,start:p,before:clone(draft),original:clone(obj),handle:target.dataset.geHandle};
+      svg.setPointerCapture(e.pointerId);draw();inspector();
+    });
+    svg.addEventListener('pointermove',e=>{
+      if(pan?.id===e.pointerId){e.preventDefault();workspace.scrollLeft=pan.left+pan.x-e.clientX;workspace.scrollTop=pan.top+pan.y-e.clientY;return;}
+      if(!drag||drag.id!==e.pointerId)return;e.preventDefault();
+      const p=point(e);
+      if(drag.draw){drag.end=snap(p,drag.draw==='wall');draw();return;}
+      const o=object(),v=drag.original;if(!o)return;
+      const dx=p.x-drag.start.x,dy=p.y-drag.start.y;
+      if(selected.kind==='walls'){
+        if(drag.handle!==undefined){const n=drag.handle,at=snap({x:v['x'+n]+dx,y:v['y'+n]+dy},true);o['x'+n]=at.x;o['y'+n]=at.y;}
+        else{const a=snap({x:v.x1+dx,y:v.y1+dy});o.x1=a.x;o.y1=a.y;o.x2=v.x2+a.x-v.x1;o.y2=v.y2+a.y-v.y1;}
+      }else if(selected.kind==='areas'){
+        if(drag.handle!==undefined){const i=Number(drag.handle);o.points=clone(v.points);o.points[i]=snap({x:v.points[i].x+dx,y:v.points[i].y+dy});}
+        else o.points=v.points.map(t=>({x:t.x+dx,y:t.y+dy}));
+      }else{
+        const at=snap({x:v.x+dx,y:v.y+dy});
+        if(selected.kind==='openings'){const placement=doorAt(at,v.length);Object.assign(o,placement||at);}
+        else Object.assign(o,at);
+      }
+      draw();
+    });
+    const end=(e,cancel=false)=>{
+      if(pan?.id===e.pointerId){pan=null;try{svg.releasePointerCapture(e.pointerId);}catch(_){}return;}
+      if(!drag||drag.id!==e.pointerId)return;
+      const d=drag;drag=null;
+      if(cancel)draft=d.before;
+      else if(d.draw){
+        const a=d.start,b=d.end;
+        if(d.draw==='wall'&&Math.hypot(a.x-b.x,a.y-b.y)>1){draft.plan.walls.push({x1:a.x,y1:a.y,x2:b.x,y2:b.y,kind:'wall'});selected={kind:'walls',index:draft.plan.walls.length-1};}
+        if(d.draw==='room'&&Math.abs(a.x-b.x)>1&&Math.abs(a.y-b.y)>1){draft.plan.areas.push({name:'Room',points:[a,{x:b.x,y:a.y},b,{x:a.x,y:b.y}],showName:true,labelSize:16,opacity:.1,borderWidth:1});selected={kind:'areas',index:draft.plan.areas.length-1};}
+      }
+      if(!cancel){
+        const obj=object();
+        if(!d.draw&&selected?.kind==='light'&&obj&&(obj.x!==d.original.x||obj.y!==d.original.y))delete obj.placementPending;
+        save(d.before);
+      }
+      try{svg.releasePointerCapture(e.pointerId)}catch(_){}
+      draw();inspector();
+    };
+    svg.addEventListener('pointerup',e=>end(e));svg.addEventListener('pointercancel',e=>end(e,true));svg.addEventListener('lostpointercapture',e=>end(e,true));
+    dialog.querySelectorAll('[data-ge-mode]').forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.geMode;vertices=[];selected=null;settings();}));
+    if(guided)q('#geSetupNext').onclick=()=>{mode='place';vertices=[];selected=null;settings();};
+    const run=action=>{
+      if(action==='zoom-in'){setZoom(zoom*1.25);return;}
+      if(action==='zoom-out'){setZoom(zoom/1.25);return;}
+      if(action==='fit'){setZoom(1);return;}
+      if(action==='check'){checkOpen=!checkOpen;renderCheck();return;}
+      if(action==='cancel'){dialog.close();return;}
+      if(action==='apply'){
+        const remaining=C.geometryPlacementQueue(draft).length;
+        if(remaining&&!window.confirm(remaining+' light(s) still have approximate grid positions. Apply anyway?'))return;
+        try{this._config=C.geometryEditorConfig(draft,baseConfig);dialog.close();this._fireConfigChanged();this._render();}
+        catch(err){setMessage(String(err.message||err));}
+        return;
+      }
+      if(action==='finish'){finishRoom();return;}
+      if(action==='undo'&&undo.length){redo.push(clone(draft));draft=undo.pop();selected=null;vertices=[];}
+      if(action==='redo'&&redo.length){undo.push(clone(draft));draft=redo.pop();selected=null;vertices=[];}
+      if(action==='delete'&&object()){const before=clone(draft);getList(selected.kind).splice(selected.index,1);selected=null;save(before);}
+      draw();inspector();
+    };
+    dialog.querySelectorAll('[data-ge-action]').forEach(b=>b.addEventListener('click',()=>run(b.dataset.geAction)));
+    dialog.addEventListener('keydown',e=>{
+      e.stopPropagation();
+      if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();run(e.shiftKey?'redo':'undo');}
+      else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='y'){e.preventDefault();run('redo');}
+      else if(e.key==='Delete'){e.preventDefault();run('delete');}
+    });
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    settings();dialog.showModal();
+  }
+
+  _attachEasyFloorplanImporter() {
+    const root=this.shadowRoot, byId=id=>root.getElementById(id);
+    const dashboard=byId('efpDashboard'),cards=byId('efpCard'),floors=byId('efpFloor'),status=byId('efpStatus'),apply=byId('efpApply');
+    if(!dashboard||!cards||!floors||!status||!apply)return;
+    dashboard.value=window.location.pathname.split('/').filter(Boolean)[0]||'lovelace';
+    let sources=[],choices=[],candidate=null;
+    const option=(select,label,value)=>{const o=document.createElement('option');o.textContent=label;o.value=value;select.appendChild(o);};
+    const clear=()=>{sources=[];choices=[];candidate=null;cards.replaceChildren();floors.replaceChildren();cards.disabled=true;floors.disabled=true;apply.disabled=true;};
+    const preview=()=>{
+      candidate=null;apply.disabled=true;
+      try {
+        const source=sources[Number(cards.value)]?.config, floor=choices[Number(floors.value)];
+        if(!source||!floor)return;
+        const result=SpatialLightColorCard.importEasyFloorplan(source,floor.id,this._config);
+        const c=result.config,p=c.floorplan_geometry;
+        candidate=c;
+        status.textContent=c.entities.length+' controllable/supported entities, '+c.canvas_elements.length+' sensor badges, '+p.walls.length+' walls, '+p.furniture.length+' furniture pieces, '+p.areas.length+' areas.'+(result.duplicates?' '+result.duplicates+' duplicate placements skipped.':'')+' Basic 2D appearance only; other source features and actions are not imported. Replaces existing light positions, canvas elements and glow walls.';
+        apply.disabled=false;
+      }catch(err){status.textContent=String(err.message||err);}
+    };
+    const chooseCard=()=>{
+      floors.replaceChildren();choices=[];floors.disabled=true;candidate=null;apply.disabled=true;
+      try {
+        const source=sources[Number(cards.value)]?.config;
+        if(!source)return;
+        choices=SpatialLightColorCard.easyFloorplanFloors(source);
+        choices.forEach((f,i)=>option(floors,f.name||f.id||'Floor '+(i+1),i));
+        const index=choices.findIndex(f=>f.id===source.defaultFloor);
+        if(index>=0)floors.value=String(index);
+        floors.disabled=!choices.length;preview();
+      }catch(err){status.textContent=String(err.message||err);}
+    };
+    const load=raw=>{
+      clear();
+      sources=SpatialLightColorCard.findEasyFloorplanCards(raw);
+      if(!sources.length){status.textContent='No Easy Floorplan cards found.';return;}
+      sources.forEach((c,i)=>option(cards,c.label,i));cards.disabled=false;chooseCard();
+    };
+    cards.addEventListener('change',chooseCard);floors.addEventListener('change',preview);
+    byId('efpLoadJson').addEventListener('click',()=>{try{load(JSON.parse(byId('efpJson').value));}catch(err){clear();status.textContent='Invalid JSON: '+String(err.message||err);}});
+    byId('efpLoadDashboard').addEventListener('click',async()=>{
+      const button=byId('efpLoadDashboard');
+      button.disabled=true;clear();status.textContent='Reading dashboard…';
+      try {
+        if(!this._hass?.callWS)throw Error('Home Assistant connection unavailable.');
+        const path=dashboard.value.trim().replace(/^\/+|\/+$/g,'');
+        let raw;
+        try {raw=await this._hass.callWS({type:'lovelace/config',...(path?{url_path:path}:{})});}
+        catch(err){if(path==='lovelace')raw=await this._hass.callWS({type:'lovelace/config'});else throw err;}
+        if(!button.isConnected)return;
+        load(raw);
+      }catch(err){if(button.isConnected)status.textContent='Could not read dashboard: '+String(err.message||err);}
+      finally{button.disabled=false;}
+    });
+    apply.addEventListener('click',()=>{
+      if(!candidate)return;
+      if(!window.confirm('Replace this card’s existing entity layout, background, canvas elements and glow walls with the selected floor? The source dashboard will not change.'))return;
+      this._config=candidate;this._fireConfigChanged();this._render();
+    });
+    byId('efpRemove')?.addEventListener('click',()=>{
+      delete this._config.floorplan_geometry;this._fireConfigChanged();this._render();
+    });
+  }
+
+  _parsePairs(raw,min,minX,maxX,minY,maxY) {
+    const rows=raw.trim().split(/\n+/).filter(v=>v.trim()).map(line=>line.trim().split(/[\s,]+/));
+    if(rows.length<min||rows.length>500||rows.some(a=>a.length!==2||!a.every(v=>v!==''&&Number.isFinite(Number(v)))))throw Error('Enter at least '+min+' coordinate pairs, one per line.');
+    const points=rows.map(a=>a.map(Number));
+    if(points.some(([x,y])=>x<minX||x>maxX||y<minY||y>maxY))throw Error('Values must be within '+minX+'–'+maxX+' and '+minY+'–'+maxY+'.');
+    return points;
+  }
+
+  _editScenePreviews() {
+    const root=this.shadowRoot,C=SpatialLightColorCard,esc=v=>this._esc(v??'');
+    if(root.querySelector('dialog[open]'))return;
+    const draft=Object.entries(C.normalizeScenePreviews(this._config.scene_previews)).map(([scene,colors])=>({scene,colors:[...colors]}));
+    const dialog=document.createElement('dialog');dialog.className='setup-dialog collection-dialog';dialog.setAttribute('aria-label','Custom scene previews');
+    dialog.innerHTML='<div class="setup-top"><strong>Custom scene previews</strong><button type="button" data-close-preview aria-label="Close">×</button></div><p class="setup-description">These colors are a visual hint only. They never alter the scene itself. Useful for Hue and other integrations that do not publish their saved palette.</p><datalist id="previewScenes">'+Object.keys(this._hass?.states||{}).filter(id=>id.startsWith('scene.')).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist><div class="setup-fields" id="previewRows"></div><p class="setup-message" role="status" id="previewError"></p><div class="setup-bottom"><button type="button" data-close-preview>Cancel</button><button type="button" class="setup-primary" id="previewApply">Apply</button></div>';
+    root.append(dialog);
+    const rows=dialog.querySelector('#previewRows'),error=dialog.querySelector('#previewError');
+    const render=()=>{
+      rows.innerHTML=draft.map((p,i)=>'<div class="collection-block"><div class="setup-top"><strong>Scene preview</strong><button type="button" data-remove-preview="'+i+'">Remove</button></div><label>Scene<input data-preview-scene="'+i+'" list="previewScenes" value="'+esc(p.scene)+'" placeholder="scene.movie_night"></label><div class="preview-color-row">'+p.colors.map((c,j)=>'<div class="preview-color-item"><input type="color" data-preview-color="'+i+':'+j+'" value="'+esc(c)+'" aria-label="Swatch '+(j+1)+'"><button type="button" data-remove-color="'+i+':'+j+'" aria-label="Remove swatch '+(j+1)+'">×</button></div>').join('')+'<button type="button" data-add-preview-color="'+i+'" '+(p.colors.length>=12?'disabled':'')+'>+ Color</button></div></div>').join('')+'<button type="button" id="addScenePreview">+ Add scene preview</button>';
+      rows.querySelector('#addScenePreview').onclick=()=>{draft.push({scene:'',colors:['#ffb05e','#8b6cff']});render();};
+      rows.querySelectorAll('[data-preview-scene]').forEach(el=>el.oninput=()=>draft[Number(el.dataset.previewScene)].scene=el.value);
+      rows.querySelectorAll('[data-preview-color]').forEach(el=>el.oninput=()=>{const [i,j]=el.dataset.previewColor.split(':').map(Number);draft[i].colors[j]=el.value;});
+      rows.querySelectorAll('[data-remove-preview]').forEach(el=>el.onclick=()=>{draft.splice(Number(el.dataset.removePreview),1);render();});
+      rows.querySelectorAll('[data-remove-color]').forEach(el=>el.onclick=()=>{const [i,j]=el.dataset.removeColor.split(':').map(Number);draft[i].colors.splice(j,1);render();});
+      rows.querySelectorAll('[data-add-preview-color]').forEach(el=>el.onclick=()=>{const p=draft[Number(el.dataset.addPreviewColor)];if(p.colors.length<12){p.colors.push('#ffffff');render();}});
+    };
+    dialog.querySelector('#previewApply').onclick=()=>{
+      const raw=Object.fromEntries(draft.map(p=>[p.scene.trim(),p.colors]));
+      const clean=C.normalizeScenePreviews(raw);
+      if(Object.keys(clean).length!==draft.length){error.textContent='Choose a different valid scene entity and at least one color for each preview.';return;}
+      if(Object.keys(clean).length)this._config.scene_previews=clean;else delete this._config.scene_previews;
+      dialog.close();this._fireConfigChanged();this._render();
+    };
+    dialog.querySelectorAll('[data-close-preview]').forEach(b=>b.onclick=()=>dialog.close());
+    dialog.addEventListener('keydown',e=>e.stopPropagation());dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    render();dialog.showModal();
+  }
+
+  _editAdvancedCollection(key) {
+    const C=SpatialLightColorCard,root=this.shadowRoot,esc=v=>this._esc(v??'');
+    if(root.querySelector('dialog[open]'))return;
+    const kinds={
+      group_presets:['Lighting combinations','Card-local presets for an exact selection of at least two configured lights. Capture current states or specify values below.'],
+      scene_members:['Custom scene membership','Specify the actual lights affected by a scene when the integration does not report them. Native HA scene membership always takes precedence.'],
+      selection_zones:['Custom selection zones','Invisible polygonal zones use percentages of the canvas. For visually drawn room polygons, use Edit floor plan.'],
+      group_selection_exclusions:['Protected lights','These lights are excluded from group commands but can still be selected individually.']
+    };
+    if(!Object.hasOwn(kinds,key))return;
+    const raw=this._config[key],states=this._hass?.states||{};
+    const hex=rgb=>Array.isArray(rgb)&&rgb.length===3?'#'+rgb.map(v=>Math.max(0,Math.min(255,Math.round(Number(v)||0))).toString(16).padStart(2,'0')).join(''):'';
+    const stateRow=(id,v={})=>({id,state:v.state==='off'?'off':'on',brightness:v.brightness??'',rgb:hex(v.rgb_color),kelvin:v.color_temp_kelvin??''});
+    const capture=id=>{
+      const st=states[id],a=st?.attributes||{};
+      if(!st||!['on','off'].includes(st.state))return stateRow(id);
+      return stateRow(id,{state:st.state,brightness:a.brightness,rgb_color:a.color_mode==='color_temp'?null:a.rgb_color,color_temp_kelvin:a.color_mode==='color_temp'?a.color_temp_kelvin:null});
+    };
+    let draft=key==='group_presets'?(Array.isArray(raw)?raw:[]).map(p=>({name:p.name||'',lights:Object.entries(p.states||{}).map(([id,v])=>stateRow(id,v))})):
+      key==='scene_members'?Object.entries(raw||{}).map(([scene,ids])=>({scene,lights:Array.isArray(ids)?[...ids]:[]})):
+      key==='selection_zones'?(Array.isArray(raw)?raw:[]).map(z=>({name:z.name||'',points:(z.points||[]).map(p=>Array.isArray(p)?p.join(', '):p.x+', '+p.y).join('\n')})):
+      Array.isArray(raw)?[...raw]:[];
+    const known=Object.keys(states).filter(id=>id.startsWith('light.')).sort(),configured=(this._config.entities||[]).filter(id=>id.startsWith('light.'));
+    const options=ids=>ids.map(id=>'<option value="'+esc(id)+'">'+esc(this._getEntityName(id))+' ('+esc(id)+')</option>').join('');
+    const picker=(ids,id)=>'<div class="two-col"><select id="'+id+'"><option value="">Choose a light…</option>'+options(ids)+'</select><button type="button" data-add-light="'+id+'">Add light</button></div>';
+    const dialog=document.createElement('dialog');dialog.className='setup-dialog collection-dialog';dialog.setAttribute('aria-label',kinds[key][0]);
+    dialog.innerHTML='<div class="setup-top"><strong>'+kinds[key][0]+'</strong><button type="button" data-collection-close aria-label="Close">×</button></div><p class="setup-description">'+kinds[key][1]+'</p><div class="setup-fields" id="collectionRows"></div><p role="status" id="collectionError" class="setup-message"></p><div class="setup-bottom"><button type="button" data-collection-close>Cancel</button><button type="button" class="setup-primary" id="collectionApply">Apply</button></div>';
+    root.appendChild(dialog);
+    const q=id=>dialog.querySelector(id),rows=q('#collectionRows'),message=q('#collectionError');
+    const pointPreview=raw=>{
+      try{const pts=this._parsePairs(raw,3,0,100,0,100);return '<svg viewBox="0 0 100 100" width="100" height="100" style="border:1px solid var(--divider-color,#888)"><polygon points="'+pts.map(p=>p.join(',')).join(' ')+'" fill="rgba(3,169,244,.18)" stroke="#03a9f4" stroke-width="1"/></svg>';}catch(_){return '';}
+    };
+    const input=(label,i,field,v,type='text',extra='')=>'<label>'+label+'<input type="'+type+'" data-row="'+i+'" data-field="'+field+'" value="'+esc(v)+'" '+extra+'></label>';
+    const render=()=>{
+      message.textContent='';
+      if(key==='group_selection_exclusions'){
+        rows.innerHTML=draft.map((id,i)=>'<div class="collection-member">'+esc(this._getEntityName(id))+' <small>'+esc(id)+'</small><button type="button" data-remove-row="'+i+'">Remove</button></div>').join('')+picker(known.filter(id=>!draft.includes(id)),'exclude');
+      }else{
+        rows.innerHTML=draft.map((p,i)=>{
+          let content='<div class="collection-block"><div class="setup-top"><strong>'+(i+1)+'. '+(key==='group_presets'?'Combination':key==='scene_members'?'Scene':'Zone')+'</strong><button type="button" data-remove-row="'+i+'">Remove</button></div>';
+          if(key==='selection_zones'){
+            content+=input('Name',i,'name',p.name)+'<label>Polygon points (x%, y%)<textarea data-row="'+i+'" data-field="points" rows="4">'+esc(p.points)+'</textarea></label><div data-zone-preview="'+i+'">'+pointPreview(p.points)+'</div>';
+          }else if(key==='scene_members'){
+            content+=input('Scene entity',i,'scene',p.scene,'text','list="collectionScenes" placeholder="scene.evening"');
+            content+=p.lights.map((id,j)=>'<div class="collection-member">'+esc(this._getEntityName(id))+' <small>'+esc(id)+'</small><button type="button" data-remove-member="'+i+':'+j+'">Remove</button></div>').join('');
+            content+=picker(known.filter(id=>!p.lights.includes(id)),'row'+i);
+          }else{
+            content+=input('Name',i,'name',p.name);
+            content+=p.lights.map((l,j)=>{
+              const a=' data-row="'+i+'" data-member="'+j+'" data-field="',on=l.state==='on';
+              return '<div class="collection-member combination-member"><div class="setup-top"><strong>'+esc(this._getEntityName(l.id))+'</strong><button type="button" data-remove-member="'+i+':'+j+'">Remove</button></div><small>'+esc(l.id)+'</small>'+
+                '<label>Power<select'+a+'state"><option value="on" '+(on?'selected':'')+'>On</option><option value="off" '+(!on?'selected':'')+'>Off</option></select></label>'+
+                '<div data-combo-on="'+i+':'+j+'" '+(!on?'hidden':'')+'><label>Brightness (1–255)<input type="number" min="1" max="255" '+a+'brightness" value="'+esc(l.brightness)+'" placeholder="Unchanged"></label><label>RGB color (hex)<input '+a+'rgb" value="'+esc(l.rgb)+'" placeholder="Unchanged"></label><label>Color temperature (K)<input type="number" min="1000" max="40000" '+a+'kelvin" value="'+esc(l.kelvin)+'" placeholder="Unchanged"></label><small>Specify color or temperature, not both.</small></div></div>';
+            }).join('');
+            content+=picker(configured.filter(id=>!p.lights.some(l=>l.id===id)),'row'+i)+'<button type="button" data-capture-row="'+i+'">Capture current light states</button>';
+          }
+          return content+'</div>';
+        }).join('')+'<button type="button" id="collectionAdd">+ Add '+(key==='group_presets'?'combination':key==='scene_members'?'scene mapping':'zone')+'</button>';
+        if(key==='scene_members')rows.insertAdjacentHTML('beforeend','<datalist id="collectionScenes">'+Object.keys(states).filter(id=>id.startsWith('scene.')).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist>');
+      }
+      q('#collectionAdd')?.addEventListener('click',()=>{
+        draft.push(key==='group_presets'?{name:'New combination',lights:[]}:key==='scene_members'?{scene:'',lights:[]}:{name:'New zone',points:'10, 10\n50, 10\n50, 50\n10, 50'});render();
+      });
+      rows.querySelectorAll('[data-remove-row]').forEach(b=>b.onclick=()=>{draft.splice(Number(b.dataset.removeRow),1);render();});
+      rows.querySelectorAll('[data-remove-member]').forEach(b=>b.onclick=()=>{const [i,j]=b.dataset.removeMember.split(':').map(Number);draft[i].lights.splice(j,1);render();});
+      rows.querySelectorAll('[data-add-light]').forEach(b=>b.onclick=()=>{
+        const pickerId=b.dataset.addLight,id=q('#'+pickerId).value;if(!id)return;
+        if(key==='group_selection_exclusions')draft.push(id);else{const p=draft[Number(pickerId.slice(3))];p.lights.push(key==='group_presets'?capture(id):id);}render();
+      });
+      rows.querySelectorAll('[data-capture-row]').forEach(b=>b.onclick=()=>{const p=draft[Number(b.dataset.captureRow)];p.lights=p.lights.map(l=>capture(l.id));render();});
+      rows.querySelectorAll('[data-row][data-field]').forEach(el=>{
+        const change=()=>{
+          const i=Number(el.dataset.row),j=el.dataset.member,field=el.dataset.field,obj=j==null?draft[i]:draft[i].lights[Number(j)];
+          obj[field]=el.value;
+          if(field==='points')q('[data-zone-preview="'+i+'"]').innerHTML=pointPreview(el.value);
+          if(field==='state')q('[data-combo-on="'+i+':'+j+'"]').hidden=el.value!=='on';
+        };
+        el.addEventListener('input',change);el.addEventListener('change',change);
+      });
+    };
+    q('#collectionApply').onclick=()=>{
+      try{
+        let value;
+        if(key==='group_presets'){
+          value=draft.map((p,i)=>{
+            if(!p.name.trim()||p.lights.length<2)throw Error('Combination '+(i+1)+' needs a name and at least two lights.');
+            return {name:p.name.trim(),states:Object.fromEntries(p.lights.map(l=>{
+              const st={state:l.state};
+              if(l.state==='on'){
+                if(String(l.brightness).trim())st.brightness=Number(l.brightness);
+                if(String(l.kelvin).trim())st.color_temp_kelvin=Number(l.kelvin);
+                if(l.rgb.trim()){if(!/^#[0-9a-f]{6}$/i.test(l.rgb.trim()))throw Error('Use a six-digit hex color such as #ffcc88.');st.rgb_color=l.rgb.trim().slice(1).match(/../g).map(v=>parseInt(v,16));}
+              }
+              return [l.id,st];
+            }))};
+          });
+          if(C.prototype._normalizeGroupPresets(value,configured).length!==value.length)throw Error('Every combination must use configured lights and valid brightness/color values (color or temperature, not both).');
+        }else if(key==='scene_members'){
+          if(draft.some(p=>!/^scene\.[a-z0-9_]+$/.test(p.scene.trim())||!p.lights.length))throw Error('Each mapping needs a scene entity and at least one light.');
+          value=Object.fromEntries(draft.map(p=>[p.scene.trim(),p.lights]));
+          if(Object.keys(value).length!==draft.length)throw Error('Each scene may only be mapped once.');
+        }else if(key==='selection_zones'){
+          value=draft.map(p=>({name:p.name.trim(),points:this._parsePairs(p.points,3,0,100,0,100)}));
+        }else value=draft;
+        if(Array.isArray(value)?value.length:Object.keys(value).length)this._config[key]=value;else delete this._config[key];
+        dialog.close();this._fireConfigChanged();this._render();
+      }catch(err){message.textContent=String(err.message||err);}
+    };
+    dialog.querySelectorAll('[data-collection-close]').forEach(b=>b.onclick=()=>dialog.close());
+    dialog.addEventListener('keydown',e=>e.stopPropagation());
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});render();dialog.showModal();
+  }
+
   _attachEditorListeners() {
     const root = this.shadowRoot;
+    this._attachEasyFloorplanImporter();
+    root.getElementById('openSetupWizard')?.addEventListener('click',()=>{this._setupOffered=true;this._openSetupWizard();});
+    root.getElementById('skipSetupWizard')?.addEventListener('click',()=>{this._setupOffered=true;delete this._config.setup_pending;this._fireConfigChanged();this._render();});
+    root.getElementById('quickPlaceLights')?.addEventListener('click',()=>this._openGeometryEditor('place'));
+    root.getElementById('quickEditPlan')?.addEventListener('click',()=>this._openGeometryEditor());
+    root.querySelectorAll('[data-edit-collection]').forEach(b=>b.onclick=()=>this._editAdvancedCollection(b.dataset.editCollection));
+    root.getElementById('editScenePreviews')?.addEventListener('click',()=>this._editScenePreviews());
+    root.getElementById('openGeometryEditor')?.addEventListener('click',()=>this._openGeometryEditor());
+
+    const search=root.getElementById('settingsSearch');
+    if(search){
+      search.addEventListener('input',()=>this._filterSettings(search.value));
+      search.addEventListener('keydown',e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';this._filterSettings('');}});
+    }
 
     // Section collapse
     root.querySelectorAll('.section-header').forEach(h => {
@@ -10852,6 +14540,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
     }
 
     // --- Per-entity overrides ---
+    root.querySelectorAll('[data-group-exclude]').forEach(el=>el.addEventListener('change',()=>{
+      const ids=new Set(this._config.group_selection_exclusions||[]);
+      if(el.checked)ids.add(el.dataset.groupExclude);else ids.delete(el.dataset.groupExclude);
+      this._config.group_selection_exclusions=[...ids];this._fireConfigChanged();
+    }));
     root.querySelectorAll('.entity-overrides input[data-key="label"]').forEach(inp => {
       this._bindEntityOverride(inp, (entity, val) => {
         if (!this._config.label_overrides) this._config.label_overrides = {};
@@ -11010,11 +14703,16 @@ class SpatialLightColorCardEditor extends HTMLElement {
     // --- Display/Layout/Interaction toggles ---
     this._bindSwitch('cfgMinimalUI', 'minimal_ui');
     this._bindSwitch('cfgShowIcons', 'show_entity_icons');
+    root.getElementById('cfgIconStyle')?.addEventListener('change',e=>{this._config.icon_style=e.target.value;this._fireConfigChanged();});
     this._bindSwitch('cfgIconOnly', 'icon_only_mode');
     this._bindSwitch('cfgLiveColors', 'show_live_colors');
+    this._bindSwitch('cfgMatchingScenes', 'show_matching_scenes');
+    this._bindSwitch('cfgShuffleColors', 'shuffle_colors');
     this._bindSwitch('cfgAlwaysControls', 'always_show_controls');
     this._bindSwitch('cfgShowPowerButton', 'show_power_button');
     this._bindSwitch('cfgControlsBelow', 'controls_below');
+    this._bindSwitch('cfgFloatingDraggable','floating_controls_draggable');
+    this._bindSwitch('cfgFloatingHideSelection','floating_controls_hide_during_selection');
     const mobileLayout = root.getElementById('cfgMobileControlsLayout');
     if (mobileLayout) mobileLayout.addEventListener('change', () => {
       if (mobileLayout.value === 'centered') this._config.mobile_controls_layout = 'centered';
@@ -11028,6 +14726,52 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgGroupDiamond', 'group_diamond');
     this._bindSwitch('cfgLightTap', 'light_single_tap');
     this._bindSwitch('cfgCanvasTouchScroll', 'canvas_touch_scroll');
+    this._bindSwitch('cfgRoomTap','tap_room_to_select');
+    this._bindSwitch('cfgAutoRooms','auto_room_detection');
+    this._bindSwitch('cfgFloatingAutoPlace','floating_controls_auto_place');
+    root.getElementById('cfgBgAutoAspect')?.addEventListener('change',e=>{
+      const old=this._config.background_image;
+      this._config.background_image=typeof old==='string'?{url:old}:{...(old||{})};
+      if(e.target.checked)this._config.background_image.auto_aspect=true;else delete this._config.background_image.auto_aspect;
+      this._fireConfigChanged();
+    });
+    this._bindSwitch('cfgMultiSelect','show_multi_select');
+    this._bindSwitch('cfgRelativeBrightness','relative_brightness');
+    this._bindSwitch('cfgSaveScene','show_save_scene');
+    root.getElementById('addSelectionScript')?.addEventListener('click',()=>{
+      const id=root.getElementById('newSelectionScript')?.value.trim();
+      if(!/^script\.[a-z0-9_]+$/.test(id||''))return;
+      this._config.script_buttons=[...(this._config.script_buttons||[]),{script:id}];this._fireConfigChanged();this._render();
+    });
+    root.querySelectorAll('[data-remove-script]').forEach(b=>b.onclick=()=>{this._config.script_buttons.splice(Number(b.dataset.removeScript),1);this._fireConfigChanged();this._render();});
+    root.querySelectorAll('[data-script-label]').forEach(el=>el.onchange=()=>{
+      const i=Number(el.dataset.scriptLabel),p=this._config.script_buttons[i];
+      this._config.script_buttons[i]={...(typeof p==='string'?{script:p}:p),name:el.value.trim()};this._fireConfigChanged();
+    });
+    root.querySelectorAll('[data-script-data]').forEach(el=>el.onchange=()=>{
+      const i=Number(el.dataset.scriptData),raw=el.value.trim(),p=this._config.script_buttons[i];
+      try{const data=raw?JSON.parse(raw):{};if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Enter a JSON object.');el.setCustomValidity('');const next={...(typeof p==='string'?{script:p}:p)};if(Object.keys(data).length)next.data=data;else delete next.data;this._config.script_buttons[i]=next;this._fireConfigChanged();}
+      catch(err){el.setCustomValidity(String(err.message||err));el.reportValidity();}
+    });
+    this._bindSwitch('cfgDynamicDoors','dynamic_doors');
+    this._bindSwitch('cfgSharedAdaptive','shared_field_adaptive');
+    root.getElementById('cfgSharedBackend')?.addEventListener('change',e=>{
+      if(e.target.value==='cpu')delete this._config.shared_field_backend;else this._config.shared_field_backend=e.target.value;
+      this._fireConfigChanged();
+    });
+    root.getElementById('cfgSharedResolution')?.addEventListener('change',e=>{
+      const n=Number(e.target.value);if(!Number.isFinite(n))return;
+      this._config.shared_field_resolution=Math.max(96,Math.min(640,Math.round(n)));this._fireConfigChanged();
+    });
+    root.getElementById('cfgGlowRenderer')?.addEventListener('change',e=>{
+      if(e.target.value==='shared')this._config.glow_renderer='shared';else delete this._config.glow_renderer;
+      this._fireConfigChanged();
+    });
+    root.getElementById('cfgSelectionShape')?.addEventListener('change',e=>{
+      if(['lasso','hold_lasso'].includes(e.target.value))this._config.selection_shape=e.target.value;
+      else delete this._config.selection_shape;
+      this._fireConfigChanged();
+    });
 
     // --- Appearance (theme) ---
     const themeModeEl = root.getElementById('cfgThemeMode');
@@ -11046,10 +14790,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       if (val == null) this._setThemeKey('glass_blur', null);
       else if (val >= 0 && val <= 60) this._setThemeKey('glass_blur', val);
     });
-    this._bindNumberInput('cfgThemeRadius', (val) => {
-      if (val == null) this._setThemeKey('border_radius', null);
-      else if (val >= 0 && val <= 48) this._setThemeKey('border_radius', val);
-    });
+    root.getElementById('cfgThemeRadius')?.addEventListener('change',e=>this._setThemeKey('border_radius',e.target.value.trim()));
     this._bindThemeColor('cfgThemeAccent', 'cfgThemeAccentPicker', 'accent_color');
     this._bindThemeColor('cfgThemeCardBg', 'cfgThemeCardBgPicker', 'card_background');
     this._bindThemeColor('cfgThemeCanvasBg', 'cfgThemeCanvasBgPicker', 'canvas_background');
@@ -11139,6 +14880,17 @@ class SpatialLightColorCardEditor extends HTMLElement {
     if (alTurnOn) {
       alTurnOn.addEventListener('change', () => {
         updateAdaptive(obj => { obj.turn_on_lights = !!alTurnOn.checked; });
+      });
+    }
+
+    for(const [id,key] of [['cfgAdaptiveBrightness','adapt_brightness'],['cfgAdaptiveColor','adapt_color'],['cfgAdaptiveRGB','prefer_rgb_color'],['cfgAdaptiveClear','clear_manual_control']]){
+      root.getElementById(id)?.addEventListener('change',e=>updateAdaptive(obj=>{obj[key]=e.target.checked;}));
+    }
+    for(const [id,key] of [['cfgAdaptiveName','name'],['cfgAdaptiveIcon','icon'],['cfgAdaptiveTransition','transition']]){
+      root.getElementById(id)?.addEventListener('change',e=>{
+        const v=e.target.value.trim();
+        if(key==='transition'&&v&&(!Number.isFinite(Number(v))||Number(v)<0))return;
+        updateAdaptive(obj=>{if(!v)delete obj[key];else obj[key]=key==='transition'?Number(v):v;});
       });
     }
 
@@ -11327,6 +15079,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
           } else {
             el[key] = val;
           }
+        } else if (parts[0] === 'position') {
+          const n=Number(val);if(!val.trim()||!Number.isFinite(n)||n<0||n>100)return;
+          el.position={x:50,y:50,...el.position,[parts[1]]:n};
         } else if (parts[0] === 'style') {
           if (!el.style) el.style = {};
           const styleProp = parts[1];
@@ -11365,6 +15120,18 @@ class SpatialLightColorCardEditor extends HTMLElement {
         inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(apply, 400); });
         inp.addEventListener('change', apply);
       }
+    });
+
+    root.querySelectorAll('[data-ce-json]').forEach(el=>el.onchange=()=>{
+      const item=this._config.canvas_elements?.[Number(el.dataset.ceIndex)],key=el.dataset.ceJson;
+      if(!item?.[key])return;
+      try{
+        const raw=el.value.trim(),v=raw?JSON.parse(raw):{};
+        if(!v||typeof v!=='object'||Array.isArray(v))throw Error('Enter a JSON object.');
+        el.setCustomValidity('');delete item[key].data;
+        if(Object.keys(v).length)item[key].service_data=v;else delete item[key].service_data;
+        this._fireConfigChanged();
+      }catch(err){el.setCustomValidity(String(err.message||err));el.reportValidity();}
     });
 
     // Canvas element entity pickers (ha-entity-picker)
@@ -11428,12 +15195,18 @@ class SpatialLightColorCardEditor extends HTMLElement {
     });
 
     // --- Temperature inputs ---
-    this._bindNumberInput('cfgTempMin', (val) => {
-      this._config.temperature_min = (val >= 1000 && val <= 10000) ? val : null;
-    });
-    this._bindNumberInput('cfgTempMax', (val) => {
-      this._config.temperature_max = (val >= 1000 && val <= 10000) ? val : null;
-    });
+    const editTemp=(key,val)=>{
+      const c=this._config,r=c.temperature_range;
+      if(r){
+        if(c.temperature_min==null)c.temperature_min=Array.isArray(r)?r[0]:r.min;
+        if(c.temperature_max==null)c.temperature_max=Array.isArray(r)?r[1]:r.max;
+        delete c.temperature_range;
+      }
+      if(val==null)delete c[key];
+      else if(val>=1000&&val<=10000)c[key]=val;
+    };
+    this._bindNumberInput('cfgTempMin',val=>editTemp('temperature_min',val));
+    this._bindNumberInput('cfgTempMax',val=>editTemp('temperature_max',val));
 
     // --- Glow settings ---
     const ensureGlow = () => {
@@ -11495,6 +15268,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
       });
     }
 
+    root.getElementById('cfgGlowGradient')?.addEventListener('change',e=>{
+      const el=e.target,raw=el.value.trim();
+      try{const pairs=raw?this._parsePairs(raw,2,0,100,0,1):null;el.setCustomValidity('');ensureGlow();if(pairs)this._config.glow.gradient_stops=pairs;else delete this._config.glow.gradient_stops;this._fireConfigChanged();}
+      catch(err){el.setCustomValidity(err.message);el.reportValidity();}
+    });
     // Glow number inputs
     const glowNumFields = [
       ['cfgGlowDirection', 'direction'],
@@ -11513,8 +15291,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
         const raw = el.value.trim();
         if (raw === '') { delete this._config.glow[key]; }
         else {
-          const v = parseFloat(raw);
-          if (Number.isFinite(v)) this._config.glow[key] = v;
+          const v=['length','width'].includes(key)?SpatialLightColorCard.normalizeGlowSize(raw,null):parseFloat(raw);
+          if(v!==null&&(typeof v==='string'||Number.isFinite(v)))this._config.glow[key]=v;
         }
         this._fireConfigChanged();
       });
@@ -11668,6 +15446,35 @@ class SpatialLightColorCardEditor extends HTMLElement {
     }
 
     // --- Per-entity glow overrides ---
+    root.querySelectorAll('[data-inherit-key]').forEach(el=>el.onchange=()=>{
+      const key=el.dataset.inheritKey,id=el.dataset.entity,obj=this._config[key]||={};
+      if(el.value==='')delete obj[id];else obj[id]=el.value==='true';
+      if(!Object.keys(obj).length)delete this._config[key];
+      this._fireConfigChanged();
+    });
+    root.querySelectorAll('[data-glow-field]').forEach(el=>el.onchange=()=>{
+      const id=el.dataset.entity,key=el.dataset.glowField,raw=el.value.trim();
+      const old=this._config.glow_overrides?.[id]||{},next={...old};
+      try{
+        if(!raw)delete next[key];
+        else if(key==='gradient_stops')next[key]=this._parsePairs(raw,2,0,100,0,1);
+        else if(['enabled','scale_with_brightness'].includes(key))next[key]=raw==='true';
+        else if(['width','length'].includes(key)){
+          const value=SpatialLightColorCard.normalizeGlowSize(raw,null);
+          if(value===null)throw Error('Enter a positive pixel value or percentage.');next[key]=value;
+        }else if(['falloff','color'].includes(key))next[key]=raw;
+        else {
+          const value=Number(raw);
+          if(!Number.isFinite(value)||(['start_width','edge_softness'].includes(key)&&(value<0||value>1))||(key==='blur'&&value<0)||(key==='spread'&&value<=0))throw Error('Enter a valid number.');
+          next[key]=value;
+        }
+        el.setCustomValidity('');
+      }catch(err){el.setCustomValidity(err.message);el.reportValidity();return;}
+      this._config.glow_overrides||={};
+      if(Object.keys(next).length)this._config.glow_overrides[id]=next;else delete this._config.glow_overrides[id];
+      if(!Object.keys(this._config.glow_overrides).length)delete this._config.glow_overrides;
+      this._fireConfigChanged();
+    });
     requestAnimationFrame(() => {
       root.querySelectorAll('.entity-overrides ha-switch[data-key="glowEnabled"]').forEach(sw => {
         sw.addEventListener('change', () => {

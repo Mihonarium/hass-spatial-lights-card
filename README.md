@@ -4,7 +4,9 @@ This card allows arbitrary positioning and instant selection and control of doze
 
 [![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Mihonarium&repository=hass-spatial-lights-card)
 
-<img width="880" alt="Drag to select a group of lights on the floor plan, then recolor, dim, or switch them together" src="docs/demo.gif" />
+<img width="880" alt="An apartment floor plan with 36 lights: a box is dragged around the living room and its lights are recolored and dimmed together, the kitchen is selected with one tap, two pendants are lassoed, and light spills into the bedroom when its door opens" src="docs/demo.gif" />
+
+[Watch in full quality (MP4)](docs/demo.mp4) · [Tour of the selection tools and scenes](#tour-selection-tools-and-scenes-experimental) · [Guided setup](#guided-setup-and-selection-controls) · [On a phone](#mobile-control-layouts)
 
 
 # Spatial Lights Card for Home Assistant
@@ -51,6 +53,219 @@ Very useful when you have a lot of lights, and searching for the one you need by
 - Custom CSS injection for full visual control.
 
 ---
+
+## Tour: selection tools and scenes (experimental)
+
+<img width="720" alt="Ten steps on the same floor plan: drag a box, turn the color wheel, dim with relative brightness, undo and redo, tap a room, hold and lasso, multi-select single lights, save the selection as a scene, recall matching scenes, and a door that opens with its contact sensor" src="docs/demo-tour.gif" />
+
+[Watch in full quality (MP4)](docs/demo-tour.mp4)
+
+Everything in the tour is opt-in and described in the sections below: hold-to-lasso, room taps and multi-select under [Optional selection tools](#optional-selection-tools-experimental) and [Guided setup and selection controls](#guided-setup-and-selection-controls), scenes under [Selection-aware scenes](#selection-aware-scenes-and-lighting-combinations-experimental), the floor plan, doors and lighting under [Floor geometry and shared illumination](#floor-geometry-and-shared-illumination-experimental).
+
+The clips show the card itself, running in Chromium next to simulated Home Assistant entities, scenes and door sensors. One thing in the tour is drawn by the recorder: the card asks for a new scene's name with the browser's own prompt, which a page recording cannot capture, so a look-alike dialog stands in for it. `scripts/record-demo.cjs` records them, and the demo home's complete card configuration (plan, 36 lights, glow settings) is in `scripts/demo/apartment.cjs` if you want to start from it.
+
+## Selection-aware scenes and lighting combinations (experimental)
+
+Enable in the visual editor under Presets, or use:
+
+```yaml
+show_matching_scenes: true
+shuffle_colors: true
+group_presets:
+  - name: Evening
+    states:
+      light.ceiling:
+        state: "off"
+      light.floor_lamp:
+        brightness: 90
+        color_temp_kelvin: 2700
+      light.accent:
+        brightness: 120
+        rgb_color: [190, 100, 255]
+```
+
+- **Matching scenes:** discover native Home Assistant scenes from their reported entity membership, and Hue scenes from their shared room/zone device and grouped light membership. Exact matches come first, followed by scenes wholly contained in the selection, in one compact horizontally scrollable strip of scene tiles. Each tile shows its stored color palette and coverage when available; editable HA scene configs are read lazily with admin permission, without activating them. Unsupported integration scenes use an honest neutral preview; optional `scene_previews` can supply custom hex swatches via Presets → Custom scene previews. Colors and brightness in the previews are illustrative, not calibrated. Scenes with unknown or non-light membership are omitted. If an integration does not expose membership, an advanced `scene_members` mapping can explicitly associate a scene with its affected light entities. This mapping must be accurate; it is not a way to restrict a scene's actual effects.
+- **Lighting combinations:** configured combinations appear for the exact selection, with individual power, brightness (1–255), and RGB or kelvin settings. Members must be configured card light entities. Unavailable or incompatible combinations are disabled. HA group entities may affect their underlying members.
+- **Shuffle & color palettes (enabled by default; set `shuffle_colors: false` to hide):** Shuffle redistributes current RGB or color-temperature values among compatible selected, powered-on individual fixtures (including verified group members), keeping fixture brightness and power. The current palette is preserved. Palettes opens a gallery of eight coordinated color sets, assigned in balanced random order to lit RGB-capable lights; Shuffle can then rearrange them. Unknown groups, protected indirect members, off lights and active effects are not changed. Both actions participate in undo/redo if enabled.
+- Both switches default to off. The new section does not appear unless relevant actions exist. Actions are revalidated immediately before dispatch; service calls are not atomic.
+
+Use Save scene to capture the currently selected light states as a persistent HA scene. In Presets, **Lighting combinations** provides a visual editor for card-local combinations, including per-light power, brightness, RGB or temperature and capture of current states. **Custom scene membership** lets you configure explicit scene-to-light mappings. Selection scripts have an advanced JSON arguments field. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
+
+
+## Easy Floorplan import and linked plans (experimental)
+
+Use [Easy Floorplan](https://github.com/nicosandller/easy-floorplan) to draw a plan, then use this card's spatial selection and light controls.
+
+### Live link (recommended when you keep editing the source plan)
+
+```yaml
+type: custom:spatial-light-color-card
+easy_floorplan_source:
+  dashboard: lovelace-home  # omit for the default dashboard
+  view: house
+  card_index: 0             # required if the view contains several Easy Floorplan cards
+  floor: ground             # optional, defaults to source's default floor
+show_matching_scenes: true
+shuffle_colors: true
+tap_room_to_select: true
+```
+
+The dashboard path and view path are Home Assistant identifiers, not URLs. The card loads the original Easy Floorplan configuration via Home Assistant's read-only dashboard API and listens for `lovelace_updated` events. Saved source edits are imported automatically; a Refresh button reloads manually. If an update fails, the last loaded plan remains visible with an error message. Source positions and geometry are authoritative; keep editing them in Easy Floorplan. The receiving card keeps its own controls and presets. No changes are written back to the source. The signed-in user must be able to read the source dashboard.
+
+### Independent copy
+
+Open the visual editor's **Import Easy Floorplan** section, find a dashboard card or paste JSON, choose the floor, and import. Alternatively, nest a source configuration under `easy_floorplan`:
+
+```yaml
+type: custom:spatial-light-color-card
+easy_floorplan_floor: ground
+easy_floorplan:
+  type: custom:easy-floorplan-card
+  width: 1000
+  height: 600
+  skin: pastel
+  floors:
+    - id: ground
+      walls:
+        - { x1: 50, y1: 100, x2: 950, y2: 100 }
+      items:
+        - { entity: light.ceiling, x: 300, "y": 250 }
+```
+
+Both approaches convert to our native percentage coordinates and geometry. The 2D renderer supports room polygons, walls, openings, furniture (all 37 upstream built-in 2D symbols at commit c57123f, and validated custom symbols), text, basic skins, backgrounds, aspect ratio and fixed 90° rotations. Passages and statically open doors are cut out of shadow geometry. Enable `dynamic_doors` to update bound doors' drawing and shadow geometry from their current contact/cover state. Windows and skylights remain static. Dynamic source animations, detailed 3D models, source actions, unsupported device domains, custom CSS, multi-floor switching and orientation-specific rotation are not reproduced. Each card uses one floor. The linked-plan mode reads saved source changes, not unsaved editor changes. Independent copies do not require the source card afterwards.
+
+The original selection gestures and light controls remain native. This is not a pixel-identical implementation of the Easy Floorplan renderer.
+
+Credit: [nicosandller/easy-floorplan](https://github.com/nicosandller/easy-floorplan) (MIT) for the config model, palette inspiration and furniture symbol data. The symbol license is retained in the source.
+
+## Optional selection tools (experimental)
+
+```yaml
+selection_shape: lasso        # rectangle by default
+tap_room_to_select: true      # false by default
+group_selection_exclusions:
+  - light.hallway
+selection_zones:               # optional custom polygons, in canvas percentages
+  - name: Reading area
+    points: [[10, 10], [50, 10], [50, 60], [10, 60]]
+```
+
+The lasso draws a freehand polygon using the existing pointer/touch selection arbitration. Set `selection_shape: hold_lasso` (Interaction → Drag selection shape → Rectangle — hold for lasso) to keep rectangles for ordinary drags and temporarily arm a lasso by holding still on empty canvas for 300 ms. A small dotted ring and, where supported, haptic feedback indicate readiness. Continue drawing without lifting; the next ordinary drag is rectangular again. A hold without a drawn polygon leaves selection unchanged. Room taps and vertical page scrolling retain their existing behavior. Imported room polygons and optional custom zones can be tapped on empty canvas to select their contained entities; tapping an already exclusively selected room clears selection. The smallest containing zone takes precedence when zones overlap. Group exclusions affect spatial selection and select-all, but excluded entities remain individually selectable. Interaction includes editors for custom selection-zone polygons and protected lights (including off-canvas lights). All of these are opt-in. Rectangle selection remains unchanged by default.
+
+
+## Floor geometry and shared illumination (experimental)
+
+The visual editor's **Floor geometry → Open visual geometry editor** opens a large, transactional drawing workspace. Draw wall segments, place doors on walls, draw rectangular or polygonal rooms, add furniture and position lights. Select and drag existing objects, edit their properties, or drag wall endpoints and room vertices. Snap, Delete, Undo/Redo, Cancel and Apply are available. Applying the draft updates native percentage coordinates, aspect ratio, geometry and glow walls; it does not change light states.
+
+Linked Easy Floorplan configurations remain read-only on this card: edit the source plan instead.
+
+### Dynamic doors
+
+```yaml
+dynamic_doors: true
+```
+
+Use an opening of type `door` with a bound `binary_sensor.*` or `cover.*` entity. A binary contact's `on` state means open; use `invert: true` for reversed contacts. A cover's `current_position` controls its open fraction. Unknown/unavailable states fail closed. Swinging doors cut the opening from the wall and add the swung leaf as a shadow blocker. Sliding/rolling doors use a simplified proportional gap. Room membership never changes when doors open. Windows and skylights remain static.
+
+### Shared light diffusion
+
+```yaml
+glow_renderer: shared
+glow:
+  enabled: true
+  shape: round
+  width: 160
+  intensity: 0.7
+  scale_with_brightness: true
+```
+
+The shared renderer accumulates the enabled lights' contributions in linear RGB, then tone-maps them into one translucent field. Light paths are clipped by wall geometry, including dynamic doors; visibility masks are cached and re-used across colour/intensity changes. It supports the existing glow shapes and gradient/falloff settings approximately, with a bounded-resolution canvas. Compact, byte-bounded cached masks store only each fixture's illuminated bounding rectangle (up to 32 MiB of mask data per card); the compositor reuses its raster buffers between frames. The CPU compositor updates only affected rows after a light changes, retaining original blending order. Home Assistant state bursts are batched into animation frames without dropping undo/history events. Scene matching and label placement cache their relevant inputs. This is a visual lighting approximation, not a physical illuminance simulation. The original individual glow renderer remains the default (`glow_renderer: individual`).
+
+For shared illumination, the Glow editor exposes:
+
+- `shared_field_resolution` (96–640, default 192): maximum raster dimension. Higher resolution improves shadow edges but costs more computation.
+- `shared_field_adaptive: true` (default): temporarily reduces rasters of 192px or greater during live adjustments, then automatically restores full quality. Set false for constant resolution.
+- `shared_field_backend: cpu` (default): deterministic incremental CPU rendering; no extra runtime dependencies.
+- `shared_field_backend: auto`: uses a Web Worker for 40+ active lights or a configured resolution of 256px or higher; smaller plans stay on CPU.
+- `shared_field_backend: worker`: runs the same mask generation and incremental CPU renderer off the main thread. It keeps at most one in-flight and one pending frame; unsupported workers, CSP restrictions or failures fall back to CPU.
+- `shared_field_backend: webgl` (experimental): uses WebGL 2 and float blending for GPU accumulation and tone mapping, with the same cached CPU visibility masks. The texture cache is bounded at 32 MiB in addition to CPU mask storage. Unsupported float textures/blending or context loss fall back automatically to CPU.
+
+A reproducible 50-light warm-cache benchmark is available via `node scripts/benchmark-shared.cjs`. It compares incremental and forced full compositions, checking pixel equality; it does not measure FPS or device/GPU throughput.
+
+These options apply only to shared illumination, not the individual CSS-glow renderer. Worker and WebGL performance depends on the device and browser; GPU output may differ by a small rounding tolerance. No external libraries or network access are required at runtime.
+
+### Draggable floating controls
+
+```yaml
+controls_below: false
+floating_controls_draggable: true
+floating_controls_hide_during_selection: true
+```
+
+The floating panel is shown for a selection (or when an explicit always-show/default-entity setting requests it). It is hidden and non-interactive from canvas pointer-down until selection finishes or is cancelled, so a moving marquee/lasso cannot collide with it. Drag its top handle to reposition it; arrow keys move it with keyboard focus, and double-click or Home resets its position. The panel is clamped to the canvas and remembers its location for the current card session. Set `floating_controls_hide_during_selection: false` to restore persistent floating-panel visibility during gestures.
+
+The compact/centered mobile layout, optional power and undo/redo controls from main are retained. Combinations, scenes and shuffling are included in undo history when undo is enabled.
+
+Development regression checks: `node --test tests/*.test.cjs`. Chromium interaction regressions run in CI using mock HA APIs. Physical-device and live Home Assistant integration testing are still required.
+
+
+## Guided setup and selection controls
+
+<img width="720" alt="Guided setup: a new card opens a three-step wizard (layout, lights, review); Draw a floor plan leads to the plan editor, where five walls are drawn, a door is added and seven lights are placed with one tap each; Finish setup shows the finished card" src="docs/demo-setup.gif" />
+
+[Watch in full quality (MP4)](docs/demo-setup.mp4)
+
+New cards automatically open a guided setup wizard in the visual editor. Existing cards have a prominent **Layout setup wizard** button and direct Place lights / Edit floor plan shortcuts. Setup has distinct layout, light/source selection and review steps (with an area/linked-plan preview), plus a guided drawing/placement step where needed. You can go back without losing selected lights, search by name, and select entire areas. New cards can also enable glows, undo/redo, multi-select and scenes before finishing. Choose Configure manually instead to skip onboarding. The wizard supports: link an existing Easy Floorplan card, choose a floor-plan image, draw a plan, arrange selected lights automatically by Home Assistant area, or start with a freeform canvas. The wizard can replace an existing layout only after confirmation. New setups enable hold-to-lasso, live colours, scene discovery/saving, auto room detection and optional floating-panel placement. The multi-select button is separately optional.
+
+**Guided light placement:** Image setup opens the geometry editor in Place lights mode. Choose a fixture from the dropdown (unplaced lights are marked with ○), optionally request a short native flash, then tap its physical location. The next unplaced light is selected automatically; Next skips a fixture without marking it placed. Use the same tool later to reposition existing lights. The flash action is offered only for available individual lights advertising Home Assistant's FLASH feature; it requests the current on/off state, but exact behavior depends on the integration. The card does not simulate flashes by changing and later restoring brightness. Undo/redo includes placement progress; applying with unplaced fixtures asks for confirmation and retains their approximate grid positions. Draw setup starts with the Wall tool. Image/drawing setup leaves the old layout unchanged until you Apply in the geometry editor; Cancel or Escape discards the replacement. All placement coordinates are saved as ordinary positions, without editor-only queue metadata.
+
+```yaml
+selection_shape: hold_lasso
+show_multi_select: true           # optional tap-to-add/remove button
+tap_room_to_select: true
+auto_room_detection: true        # use enclosed spaces in the walls
+relative_brightness: true        # optional proportional dimming
+show_save_scene: true            # persistent HA scenes for the selection (default; false hides the button)
+floating_controls_auto_place: true
+script_buttons:
+  - script.flash_lights
+  - script: script.wind_down
+    name: Wind down
+```
+
+- **Multi-select:** tap the button to enter/exit additive selection; single taps add/remove individual fixtures. Long-press still opens more-info.
+- **Room detection:** explicitly drawn or imported room polygons take precedence. Otherwise closed wall boundaries identify enclosed spaces. Doors are treated as walls for room membership; a genuine wall gap may prevent a room from being detected. Use the editor's **Check plan** to find small gaps or duplicate walls.
+- **Protected fixtures:** `group_selection_exclusions` is also editable in each entity's overrides. Selecting a group containing a protected fixture resolves to safe operands rather than sending a command to the whole group. Direct individual selection remains possible. Known but unverifiable group membership is handled conservatively.
+- **Relative brightness:** 100% refers to the brightest selected dimmable light. Other lights preserve their relative levels. The slider and percentage display explain this on hover, and Home Assistant shows a one-time toast if an adjustment to 100% leaves some selected lights below 100%. No permanent explanation occupies the control strip. Turning the slider to zero turns those lights off, and the last observed levels are retained for subsequent relative dimming. Leave disabled for the original equal brightness control.
+- **Save scene:** enabled by default for admins; select one or more lights and use + Save scene in the control panel. Disable in Presets if unwanted. It captures the selected physical light entities' current states, including native colour mode, and creates a new persistent Home Assistant scene through the scene configuration API used by HA's own editor. Groups expand into their verified members. Unavailable or unverifiable selections are not saved. The action needs scene configuration permissions and a writable scene configuration; it never silently overwrites an existing scene. Saved scenes appear through normal scene discovery.
+- **Selection scripts:** add/remove and label script buttons under Presets. The script receives the selected entity IDs as its `entity_id` argument. A script can perform arbitrary configured actions; its internal effects are not constrained to those IDs or guaranteed undoable.
+
+### Plan editor improvements
+
+Zoom with the plus/minus and Fit buttons (or Ctrl/Cmd-wheel); Pan mode, middle-drag or Ctrl/Cmd-drag moves the view without moving objects. **Check plan** reports duplicates, zero-length walls, small gaps, unattached openings and misplaced lights. Join and Remove repair individual issues and support editor undo. Repairs are never silently applied. 
+
+### Responsive glow and floating panel
+
+```yaml
+background_image:
+  url: /local/floorplan.png
+  auto_aspect: true
+  size: contain
+glow_renderer: shared
+shared_field_resolution: 384  # optional; default 192, range 96–640
+glow:
+  enabled: true
+  shape: round
+  width: "24%"
+  length: "24%"
+controls_below: false
+floating_controls_draggable: true
+floating_controls_auto_place: true
+```
+
+Percentage glow widths and lengths scale with canvas width; numeric values still mean CSS pixels. Automatic image aspect ratio is opt-in for existing configurations; explicit aspect ratios take precedence. The automatic floating-panel placement scores candidate positions to avoid covering lights, prioritizing selected fixtures. Manual placement overrides automatic placement for the current selection. Neither mode should move the panel during an active slider/wheel/drag gesture.
+
+The shared renderer now computes wall occlusion with scanline shadow spans and retains its linear-RGB accumulation and mask cache. The resolution setting trades spatial detail for CPU and memory. A synthetic V8 mask-generation benchmark (12 lights, 30 wall segments, 384-pixel resolution, three cold solves) measured approximately 3.07 s before versus 1.30 s after the optimization. This is **not** a measurement of frame rate or browser performance. Browser and live Home Assistant testing remain necessary.
 
 ## Installation
 
@@ -134,6 +349,8 @@ The default `mobile_controls_layout: compact` restores the space-efficient mobil
 Set `mobile_controls_layout: centered` (or choose **Centered** in the visual editor's mobile layout selector) to center the wheel, put presets into separate banks below the sliders, and keep undo and redo side by side. On narrower cards the action buttons move beneath the wheel rather than overlap it.
 
 The layout and visibility settings are independent: `undo: true` enables undo/redo (off by default), `undo_external: false` restricts history to changes made by the card, and `show_power_button: false` hides the power button. Desktop and floating controls retain their existing layouts.
+
+<img width="300" alt="The same floor plan on a phone: tap a room, tap a color on the wheel, hold the wheel for the full-screen picker, recall a scene, hold and lasso two lights, and dim with the slider" src="docs/demo-mobile.gif" />
 
 ### Opening Light Details
 
@@ -850,3 +1067,18 @@ This card made turning dozens of lights to nice colors in arbitrary ways much ea
 - [ ] Possibly remove the global wall occlusion and do local walls for specific lights instead
 - [ ] A mode to avoid accidental clicks on all lights? (e.g., requiring confirmation or long tap to open the wheel to set anything)
 
+
+
+### Browser regression tests (development)
+
+Run `node --test tests/*.test.cjs` for isolated logic tests. For real Chromium interaction tests, install the optional Playwright dependency (`npm install --no-save --no-package-lock playwright@1.56.1`), install Chromium (`npx playwright install chromium`, or set `CHROMIUM_PATH` to an installed Chromium binary), then run `node --test tests/browser-regression.cjs`. These tests use a mock Home Assistant state/service API, not actual HA or physical fixtures. They cover touchscreen multi-selection and scene capture, transactional guided placement, setup cancellation and modal undo/redo, and responsive floating controls on a 50-light plan.
+
+The visual editor also exposes advanced Adaptive Lighting fields, global and per-fixture gradient stops, per-fixture glow dimensions in px or %, and explicit inherit/on/off choices for glow and icon-only overrides. Arbitrary script arguments are entered as a validated JSON object.
+
+Use the visual editor’s settings search to find controls by label. The geometry editor includes transactional plan style, rotation, bounds, image controls and text labels. Canvas-element positions, typography and service-call data can also be edited without switching to the full YAML editor.
+
+### Demo recordings (development)
+
+`node scripts/record-demo.cjs hero demo-out` (also `tour`, `mobile`, `setup`) plays a scripted story on the real card in headless Chromium and writes `demo-out/<story>-master.mp4`; `scripts/encode-demo.sh demo-out` turns the masters into the GIF and MP4 files under `docs/` (needs ffmpeg and [gifski](https://gif.ski)). The page runs on a virtual clock and is captured frame by frame, so a slow machine produces the same video as a fast one. Each story checks what it did (which lights ended up selected, that the saved scene is listed) and fails instead of recording a broken take. `DEMO_DRY=1` plays a story without recording and saves a still at each step.
+
+Scenes and lighting combinations share compact, scrollable palette tiles. Applying a scene shows a short confirmation mark rather than implying the scene remains active. Save scene opens a named, visual snapshot dialog; the preview is captured when the dialog opens. Use `scene_previews: {scene.movie_night: ['#aa77ff', '#ff88aa']}` or the visual editor to add a decorative preview for a scene with no exposed palette.

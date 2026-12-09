@@ -858,6 +858,7 @@ class SpatialLightColorCard extends HTMLElement {
       background_image: backgroundImage,
       floorplan_geometry: SpatialLightColorCard.normalizeImportedPlan(config.floorplan_geometry),
       dynamic_doors: config.dynamic_doors === true,
+      glow_renderer: config.glow_renderer === 'shared' ? 'shared' : 'individual',
 
       // Light size customization
       light_size: normalizedLightSize,
@@ -935,6 +936,7 @@ class SpatialLightColorCard extends HTMLElement {
 
     // Bump wall config version to invalidate per-entity wall mask caches
     this._dynamicDoorKey=null;this._dynamicPlan=null;this._dynamicGlowWalls=null;
+    this._sharedFieldMasks?.clear();this._sharedFieldLastKey=null;
     this._wallConfigVersion = (this._wallConfigVersion || 0) + 1;
     this._wallMaskPerEntity = {};
     if (this._wallMaskCache) this._wallMaskCache.clear();
@@ -3614,6 +3616,7 @@ class SpatialLightColorCard extends HTMLElement {
     this._colorWheelLastSize = null;
     this._colorWheelZeroRetries = 0;
     this._syncDynamicDoors(false);
+    this._sharedFieldLastKey=null;
 
     const controlContext = this._getControlContext();
     const avgState = controlContext.avgState;
@@ -3631,6 +3634,7 @@ class SpatialLightColorCard extends HTMLElement {
         <div class="canvas-wrapper">
           <div class="canvas${(this._config.canvas_touch_scroll && this._lockPositions && !this._editPositionsMode) ? ' touch-scroll' : ''}" id="canvas" role="application" aria-label="Spatial light control area" style="${this._canvasBackgroundStyle()}">
             ${this._config.floorplan_geometry ? this._renderImportedPlan() : '<div class="grid"></div>'}
+            ${this._config.glow_renderer==='shared'?'<canvas class="shared-light-field" aria-hidden="true"></canvas>':''}
             ${this._config.entities.length === 0 ? this._renderEmptyState() : this._renderLightsHTML()}
             ${this._renderCanvasElementsHTML()}
             ${controlsPosition === 'floating' ? this._renderControlsFloating(showControls, controlContext) : ''}
@@ -3835,6 +3839,8 @@ class SpatialLightColorCard extends HTMLElement {
       .floorplan-source-status button { font:inherit; color:var(--accent-primary); background:transparent; border:0; cursor:pointer; padding:6px; }
       .floorplan-source-status button:disabled { opacity:.5; cursor:default; }
       .floorplan-source-status[hidden] { display:none; }
+      .shared-light-field { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; }
+      .canvas:has(.shared-light-field) .light-glow { display:none; }
       .imported-floorplan { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; overflow:hidden; font-family:inherit; }
       .imported-floorplan * { pointer-events:none; }
       .grid {
@@ -5549,6 +5555,8 @@ class SpatialLightColorCard extends HTMLElement {
     this._watchFloorplanSource();
   }
   disconnectedCallback() {
+    if(this._sharedFieldRaf!=null){cancelAnimationFrame(this._sharedFieldRaf);this._sharedFieldRaf=null;}
+    this._sharedFieldMasks?.clear();
     this._stopFloorplanSourceWatch();
     if (this._boundKeyDown) {
       document.removeEventListener('keydown', this._boundKeyDown);
@@ -9178,7 +9186,135 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** Update glows for all light elements. Called from updateLights(). */
+
+  static sharedFalloff(t,gc) {
+    if(t<0||t>=1)return 0;
+    if(gc.gradient_stops?.length>=2){
+      const stops=gc.gradient_stops,v=t*100;
+      if(v<=stops[0][0])return stops[0][1];
+      for(let i=1;i<stops.length;i++)if(v<=stops[i][0]){
+        const a=stops[i-1],b=stops[i],f=(v-a[0])/Math.max(.00001,b[0]-a[0]);
+        return a[1]+(b[1]-a[1])*f;
+      }
+      return stops.at(-1)[1];
+    }
+    const x=1-t;
+    if(gc.falloff==='uniform')return 1;
+    if(gc.falloff==='linear')return x;
+    if(gc.falloff==='sharp')return x>.15?1:0;
+    if(gc.falloff==='exponential')return x*x*x;
+    return x*x*(3-2*x);
+  }
+
+  _sharedGlowWeight(dx,dy,gc,length,cos,sin) {
+    const x=dx*cos+dy*sin,y=-dx*sin+dy*cos,w=Math.max(1,gc.width/2);
+    let t;
+    if(gc.shape==='round')t=Math.hypot(dx,dy)/w;
+    else if(gc.shape==='oval')t=Math.hypot(x/w,y/Math.max(1,length/2));
+    else if(gc.shape==='custom'){
+      const angle=(Math.atan2(x,y)*180/Math.PI+360)%360;
+      const r=gc.custom_shape?.length>=3?this._interpolateCustomRadius(gc.custom_shape,angle):1;
+      t=Math.hypot(x,y)/(w*Math.max(.001,r));
+    }else{
+      if(y<0||y>length)return 0;
+      const spread=gc.shape==='beam'?Math.min(gc.spread,1.15):gc.shape==='spotlight'?Math.max(gc.spread,2):gc.spread;
+      const start=gc.shape==='semicone'?(gc.start_width||.35):gc.start_width||0;
+      const near=gc.shape==='bar'?1:Math.min(1,1/Math.max(1,spread)+start*(1-1/Math.max(1,spread)));
+      const half=w*(near+(1-near)*y/length);
+      if(Math.abs(x)>half)return 0;
+      t=gc.shape==='bar'?y/length:Math.hypot(x/w,y/length);
+      const edge=gc.edge_softness>0?Math.min(1,(1-Math.abs(x)/half)/Math.max(.01,gc.edge_softness)):1;
+      return SpatialLightColorCard.sharedFalloff(t,gc)*edge;
+    }
+    return SpatialLightColorCard.sharedFalloff(t,gc);
+  }
+
+  _sharedMask(id,px,py,gc,length,cols,rows,cw,ch,walls) {
+    this._sharedFieldMasks ||= new Map();
+    const key=JSON.stringify([id,px,py,gc.shape,gc.width,length,gc.direction,gc.spread,gc.start_width,gc.edge_softness,gc.falloff,gc.gradient_stops,gc.custom_shape,cols,rows,cw,ch,this._wallConfigVersion]);
+    const prior=this._sharedFieldMasks.get(id);
+    if(prior?.key===key)return prior.data;
+    const data=new Float32Array(cols*rows);
+    const reach=Math.max(gc.width*1.5,length*1.5,1),sx=cw/cols,sy=ch/rows;
+    const relevant=walls.map(w=>({x1:w.x1*cw/100,y1:w.y1*ch/100,x2:w.x2*cw/100,y2:w.y2*ch/100})).filter(w=>
+      !(Math.max(w.x1,w.x2)<px-reach||Math.min(w.x1,w.x2)>px+reach||Math.max(w.y1,w.y2)<py-reach||Math.min(w.y1,w.y2)>py+reach));
+    const minX=Math.max(0,Math.floor((px-reach)/sx)),maxX=Math.min(cols-1,Math.ceil((px+reach)/sx));
+    const minY=Math.max(0,Math.floor((py-reach)/sy)),maxY=Math.min(rows-1,Math.ceil((py+reach)/sy));
+    const angle=gc.direction*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
+    const sorted={...gc,gradient_stops:gc.gradient_stops?.slice().sort((a,b)=>a[0]-b[0]),custom_shape:gc.custom_shape?.slice().sort((a,b)=>a[0]-b[0])};
+    for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++){
+      const cx=(x+.5)*sx,cy=(y+.5)*sy,weight=this._sharedGlowWeight(cx-px,cy-py,sorted,length,cos,sin);
+      if(weight<=0||relevant.some(w=>this._isRayBlockedBySegment(px,py,cx,cy,w.x1,w.y1,w.x2,w.y2)))continue;
+      data[y*cols+x]=weight;
+    }
+    if(this._sharedFieldMasks.size>=128&&!this._sharedFieldMasks.has(id))this._sharedFieldMasks.delete(this._sharedFieldMasks.keys().next().value);
+    this._sharedFieldMasks.set(id,{key,data});
+    return data;
+  }
+
+  static linearLightChannel(v) {
+    v=Math.max(0,Math.min(255,v))/255;
+    return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);
+  }
+
+  static sharedFieldPixel(r,g,b) {
+    const encode=v=>{const t=1-Math.exp(-Math.max(0,v));return t<=.0031308?12.92*t:1.055*Math.pow(t,1/2.4)-.055;};
+    const c=[encode(r),encode(g),encode(b)],alpha=Math.max(...c);
+    return alpha>0?[...c.map(v=>Math.round(255*v/alpha)),Math.round(255*alpha)]:[0,0,0,0];
+  }
+
+  _scheduleSharedLightField() {
+    if(this._sharedFieldRaf!=null)return;
+    this._sharedFieldRaf=requestAnimationFrame(()=>{
+      this._sharedFieldRaf=null;
+      this._drawSharedLightField();
+    });
+  }
+
+  _drawSharedLightField() {
+    if(this._config.glow_renderer!=='shared')return;
+    const surface=this.shadowRoot?.querySelector('.shared-light-field'),canvas=this._els.canvas;
+    if(!surface||!canvas)return;
+    const cw=canvas.clientWidth,ch=canvas.clientHeight;
+    if(!cw||!ch)return;
+    // Bound raster work independently of the device's pixel ratio.
+    const scale=Math.min(1,192/Math.max(cw,ch)),cols=Math.max(1,Math.round(cw*scale)),rows=Math.max(1,Math.round(ch*scale));
+    const sources=[];
+    for(const id of this._config.entities){
+      if(!id.startsWith('light.'))continue;
+      const st=this._hass?.states?.[id],gc=this._getGlowConfig(id),pos=this._config.positions[id];
+      if(st?.state!=='on'||!gc.enabled||!pos)continue;
+      const ratio=Number.isFinite(st.attributes?.brightness)?Math.max(0,Math.min(1,st.attributes.brightness/255)):1;
+      const rgb=this._parseColorToRGB(gc.color)||this._parseColorToRGB(this._resolveEntityColor(id,true,st.attributes))||{r:255,g:169,b:90};
+      // Quantize brightness-dependent geometry; color/strength changes
+      // reuse the geometric masks. This is illustrative, not photometry.
+      const length=Math.max(8,Math.round(gc.length*(gc.scale_with_brightness?Math.max(.1,ratio):1)/8)*8);
+      const strength=gc.intensity*(gc.scale_with_brightness?ratio:1);
+      if(strength>0)sources.push({id,gc,px:pos.x*cw/100+gc.offset_x,py:pos.y*ch/100+gc.offset_y,rgb,length,strength});
+    }
+    const key=JSON.stringify([cw,ch,this._wallConfigVersion,sources]);
+    if(key===this._sharedFieldLastKey)return;
+    const ctx=surface.getContext('2d');
+    if(!ctx)return;
+    this._sharedFieldLastKey=key;
+    surface.width=cols;surface.height=rows;
+    const sums=new Float32Array(cols*rows*3),walls=this._getEffectiveGlowWalls();
+    for(const {id,gc,px,py,rgb,length,strength} of sources){
+      const mask=this._sharedMask(id,px,py,gc,length,cols,rows,cw,ch,walls);
+      const c=[rgb.r,rgb.g,rgb.b].map(v=>SpatialLightColorCard.linearLightChannel(v)*strength);
+      for(let i=0;i<mask.length;i++)if(mask[i]>0){
+        const k=i*3,t=mask[i];sums[k]+=c[0]*t;sums[k+1]+=c[1]*t;sums[k+2]+=c[2]*t;
+      }
+    }
+    const image=ctx.createImageData(cols,rows);
+    for(let i=0;i<cols*rows;i++){
+      const k=i*3;image.data.set(SpatialLightColorCard.sharedFieldPixel(sums[k],sums[k+1],sums[k+2]),i*4);
+    }
+    ctx.putImageData(image,0,0);
+  }
+
   _updateAllGlows() {
+    if(this._config.glow_renderer==='shared'){this._scheduleSharedLightField();return;}
     // Glow works in all modes — check if any glow is enabled
     const hasGlobalGlow = this._config.glow.enabled;
     const hasOverrides = Object.keys(this._config.glow_overrides).length > 0;
@@ -9476,6 +9612,7 @@ class SpatialLightColorCard extends HTMLElement {
     const yamlLines = [`type: custom:spatial-light-color-card`];
     if (this._config.floorplan_geometry) yamlLines.push('floorplan_geometry: '+JSON.stringify(this._config.floorplan_geometry));
     if(this._config.dynamic_doors)yamlLines.push('dynamic_doors: true');
+    if(this._config.glow_renderer==='shared')yamlLines.push('glow_renderer: shared');
     if (this._config.glow_walls?.length) yamlLines.push('glow_walls: '+JSON.stringify(this._config.glow_walls));
     if (Object.keys(this._config.glow_overrides||{}).length) yamlLines.push('glow_overrides: '+JSON.stringify(this._config.glow_overrides));
     if (this._config.glow?.enabled) yamlLines.push('glow: '+JSON.stringify(this._config.glow));
@@ -11474,6 +11611,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Enable Glow</div><div class="sublabel">Show shaped glow effects behind entities</div></div>
               <ha-switch id="cfgGlowEnabled"></ha-switch>
             </div>
+            <div class="input-row"><label for="cfgGlowRenderer">Glow renderer</label><select id="cfgGlowRenderer"><option value="individual">Individual (default)</option><option value="shared">Shared light diffusion</option></select></div>
             <div class="option-row"><div><div class="label">Dynamic doors</div><div class="sublabel">Update door drawing and light shadows from bound contacts or covers</div></div><ha-switch id="cfgDynamicDoors"></ha-switch></div>
             <div id="glowSettingsGroup" style="display:flex;flex-direction:column;gap:12px;">
               <div class="two-col">
@@ -11639,6 +11777,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     setVal('cfgTitle', c.title || '');
     setVal('cfgCanvasHeight', c.canvas_height || 450);
     setVal('cfgAspectRatio', c.aspect_ratio || '');
+    setVal('cfgGlowRenderer',c.glow_renderer==='shared'?'shared':'individual');
     setVal('cfgMobileControlsLayout', c.mobile_controls_layout === 'centered' ? 'centered' : 'compact');
     setVal('cfgSelectionShape', c.selection_shape === 'lasso' ? 'lasso' : 'rectangle');
     setVal('cfgGridSize', c.grid_size || 25);
@@ -12219,6 +12358,10 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgCanvasTouchScroll', 'canvas_touch_scroll');
     this._bindSwitch('cfgRoomTap','tap_room_to_select');
     this._bindSwitch('cfgDynamicDoors','dynamic_doors');
+    root.getElementById('cfgGlowRenderer')?.addEventListener('change',e=>{
+      if(e.target.value==='shared')this._config.glow_renderer='shared';else delete this._config.glow_renderer;
+      this._fireConfigChanged();
+    });
     root.getElementById('cfgSelectionShape')?.addEventListener('change',e=>{
       if(e.target.value==='lasso')this._config.selection_shape='lasso';
       else delete this._config.selection_shape;

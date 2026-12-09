@@ -62,7 +62,7 @@ Very useful when you have a lot of lights, and searching for the one you need by
 
 Everything in the tour is opt-in and described in the sections below: hold-to-lasso, room taps and multi-select under [Optional selection tools](#optional-selection-tools-experimental) and [Guided setup and selection controls](#guided-setup-and-selection-controls), scenes under [Selection-aware scenes](#selection-aware-scenes-and-lighting-combinations-experimental), the floor plan, doors and lighting under [Floor geometry and shared illumination](#floor-geometry-and-shared-illumination-experimental).
 
-The clips show the card itself, running in Chromium next to simulated Home Assistant entities, scenes and door sensors. One thing in the tour is drawn by the recorder: the card asks for a new scene's name with the browser's own prompt, which a page recording cannot capture, so a look-alike dialog stands in for it. `scripts/record-demo.cjs` records them, and the demo home's complete card configuration (plan, 36 lights, glow settings) is in `scripts/demo/apartment.cjs` if you want to start from it.
+The clips show the card itself, running in Chromium next to simulated Home Assistant entities, scenes and door sensors. `scripts/record-demo.cjs` records them, and the demo home's complete card configuration (plan, 36 lights, glow settings) is in `scripts/demo/apartment.cjs` if you want to start from it.
 
 ## Selection-aware scenes and lighting combinations (experimental)
 
@@ -84,12 +84,13 @@ group_presets:
         rgb_color: [190, 100, 255]
 ```
 
+- **Scenes with nothing selected (`always_show_scenes: true`, off by default):** the strip also appears when no light is selected, listing every scene that involves this card's lights (by name), including scenes that also change other devices. Selecting lights narrows the list to the scenes for that selection. Pointing at a tile with the mouse highlights on the plan the lights it changes. If the other controls are hidden at that moment (no selection, no `default_entity`, `always_show_controls` off), the strip is shown alone.
 - **Matching scenes:** discover native Home Assistant scenes from their reported entity membership, and Hue scenes from their shared room/zone device and grouped light membership. Exact matches come first, followed by scenes wholly contained in the selection, in one compact horizontally scrollable strip of scene tiles. Each tile shows its stored color palette and coverage when available; editable HA scene configs are read lazily with admin permission, without activating them. Unsupported integration scenes use an honest neutral preview; optional `scene_previews` can supply custom hex swatches via Presets → Custom scene previews. Colors and brightness in the previews are illustrative, not calibrated. Scenes with unknown or non-light membership are omitted. If an integration does not expose membership, an advanced `scene_members` mapping can explicitly associate a scene with its affected light entities. This mapping must be accurate; it is not a way to restrict a scene's actual effects.
 - **Lighting combinations:** configured combinations appear for the exact selection, with individual power, brightness (1–255), and RGB or kelvin settings. Members must be configured card light entities. Unavailable or incompatible combinations are disabled. HA group entities may affect their underlying members.
 - **Shuffle & color palettes (enabled by default; set `shuffle_colors: false` to hide):** Shuffle redistributes current RGB or color-temperature values among compatible selected, powered-on individual fixtures (including verified group members), keeping fixture brightness and power. The current palette is preserved. Palettes opens a gallery of eight coordinated color sets, assigned in balanced random order to lit RGB-capable lights; Shuffle can then rearrange them. Unknown groups, protected indirect members, off lights and active effects are not changed. Both actions participate in undo/redo if enabled.
 - Both switches default to off. The new section does not appear unless relevant actions exist. Actions are revalidated immediately before dispatch; service calls are not atomic.
 
-Use Save scene to capture the currently selected light states as a persistent HA scene. In Presets, **Lighting combinations** provides a visual editor for card-local combinations, including per-light power, brightness, RGB or temperature and capture of current states. **Custom scene membership** lets you configure explicit scene-to-light mappings. Selection scripts have an advanced JSON arguments field. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
+Use Save scene to capture the currently selected light states as a persistent HA scene. Scenes saved this way get a Home Assistant label, **Spatial Lights** (created on first use), so you can filter them in Settings → Scenes and tell them from scenes made elsewhere; in the card their tiles carry a bookmark and read "from this card". Use `scene_label: "Another name"` to change the label, or `scene_label: false` to save without one. A scene whose list of lights includes one that no longer exists is still shown: the missing light is ignored. In Presets, **Lighting combinations** provides a visual editor for card-local combinations, including per-light power, brightness, RGB or temperature and capture of current states. **Custom scene membership** lets you configure explicit scene-to-light mappings. Selection scripts have an advanced JSON arguments field. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
 
 
 ## Easy Floorplan import and linked plans (experimental)
@@ -185,6 +186,7 @@ For shared illumination, the Glow editor exposes:
 
 - `shared_field_resolution` (96–640, default 192): maximum raster dimension. Higher resolution improves shadow edges but costs more computation.
 - `shared_field_adaptive: true` (default): temporarily reduces rasters of 192px or greater during live adjustments, then automatically restores full quality. Set false for constant resolution.
+- `shared_field_crossfade: true` (default): when a scene, a preset, a door or another device changes the lights, the light field dissolves into its new state over about a quarter of a second instead of snapping. Dragging the wheel or a slider is never faded. Honors the system's reduced-motion setting.
 - `shared_field_backend: cpu` (default): deterministic incremental CPU rendering; no extra runtime dependencies.
 - `shared_field_backend: auto`: uses a Web Worker for 40+ active lights or a configured resolution of 256px or higher; smaller plans stay on CPU.
 - `shared_field_backend: worker`: runs the same mask generation and incremental CPU renderer off the main thread. It keeps at most one in-flight and one pending frame; unsupported workers, CSP restrictions or failures fall back to CPU.
@@ -202,7 +204,7 @@ floating_controls_draggable: true
 floating_controls_hide_during_selection: true
 ```
 
-The floating panel is shown for a selection (or when an explicit always-show/default-entity setting requests it). It is hidden and non-interactive from canvas pointer-down until selection finishes or is cancelled, so a moving marquee/lasso cannot collide with it. Drag its top handle to reposition it; arrow keys move it with keyboard focus, and double-click or Home resets its position. The panel is clamped to the canvas and remembers its location for the current card session. Set `floating_controls_hide_during_selection: false` to restore persistent floating-panel visibility during gestures.
+The floating panel is compact by default (a smaller wheel and scene chips on one line), because it covers part of the plan; `floating_controls_compact: false` restores the larger panel. The floating panel is shown for a selection (or when an explicit always-show/default-entity setting requests it). It is hidden and non-interactive from canvas pointer-down until selection finishes or is cancelled, so a moving marquee/lasso cannot collide with it. Drag its top handle to reposition it; arrow keys move it with keyboard focus, and double-click or Home resets its position. The panel is clamped to the canvas and remembers its location for the current card session. Set `floating_controls_hide_during_selection: false` to restore persistent floating-panel visibility during gestures.
 
 The compact/centered mobile layout, optional power and undo/redo controls from main are retained. Combinations, scenes and shuffling are included in undo history when undo is enabled.
 
@@ -233,7 +235,7 @@ script_buttons:
     name: Wind down
 ```
 
-- **Multi-select:** tap the button to enter/exit additive selection; single taps add/remove individual fixtures. Long-press still opens more-info.
+- **Multi-select:** tap the button to enter/exit additive selection; single taps add/remove individual fixtures. Long-press still opens more-info. The button sits in the corner of the plan where it covers no light (top right first); if every corner is taken it shrinks to its icon.
 - **Room detection:** explicitly drawn or imported room polygons take precedence. Otherwise closed wall boundaries identify enclosed spaces. Doors are treated as walls for room membership; a genuine wall gap may prevent a room from being detected. Use the editor's **Check plan** to find small gaps or duplicate walls.
 - **Protected fixtures:** `group_selection_exclusions` is also editable in each entity's overrides. Selecting a group containing a protected fixture resolves to safe operands rather than sending a command to the whole group. Direct individual selection remains possible. Known but unverifiable group membership is handled conservatively.
 - **Relative brightness:** 100% refers to the brightest selected dimmable light. Other lights preserve their relative levels. The slider and percentage display explain this on hover, and Home Assistant shows a one-time toast if an adjustment to 100% leaves some selected lights below 100%. No permanent explanation occupies the control strip. Turning the slider to zero turns those lights off, and the last observed levels are retained for subsequent relative dimming. Leave disabled for the original equal brightness control.
@@ -362,7 +364,8 @@ The more-info panel is the standard Home Assistant entity dialog where you can s
 
 ### Color Wheel
 
-- **Tap/click** on the mini color wheel to immediately apply that color to selected lights.
+- **Tap/click** on the mini color wheel to apply that color to selected lights.
+- **Drag** on the wheel to try colors: the lights on the plan follow the pointer, and the real lights get one command when you let go.
 - **Long-press** the mini color wheel (400 ms on touch, 600 ms on mouse) to open a **full-screen color picker** with a magnifier for precise color selection.
   - Drag around the large wheel to preview colors in the magnifier.
   - Lift your finger / release the mouse to apply the color.
@@ -370,11 +373,13 @@ The more-info panel is the standard Home Assistant entity dialog where you can s
 
 ### Brightness & Temperature Sliders
 
-- **Drag** horizontally along a slider to adjust the value smoothly.
+- **Drag** horizontally along a slider to adjust the value smoothly. The plan shows the value as you drag; the lights get it when you let go.
 - **Tap/click** anywhere on the slider track to jump to that value.
 - The brightness slider ranges from 0–255 (displayed as a percentage).
 - The temperature slider range depends on the light's capabilities (in Kelvin).
 - On mobile, if you start scrolling vertically while touching a slider, the slider releases so you can scroll the page.
+
+**One command per gesture.** The color wheel and both sliders never send anything while you drag, with mouse or touch. A stream of commands floods Zigbee and similar networks, and lights then lag or miss the last value. The plan previews the value instead, and keeps showing it after release until Home Assistant reports each light (or for 4 seconds, if a light never reports).
 
 ### Color Presets & Live Colors
 

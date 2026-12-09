@@ -9,6 +9,8 @@ class SpatialLightColorCard extends HTMLElement {
   static RGB_COLOR_MODES = new Set(['hs', 'rgb', 'xy', 'rgbw', 'rgbww']);
   // Tolerance (sRGB Euclidean distance) for grouping live colors and matching active presets.
   static COLOR_TOLERANCE = 30;
+  // How long the plan keeps showing a released gesture's value while waiting for Home Assistant to report it.
+  static PREVIEW_HOLD_MS = 4000;
   // Tolerance (Kelvin) for grouping live temperatures and matching active temp presets.
   static TEMP_TOLERANCE = 100;
 
@@ -1037,6 +1039,8 @@ class SpatialLightColorCard extends HTMLElement {
       tap_room_to_select: config.tap_room_to_select === true,
       auto_room_detection: config.auto_room_detection === true,
       floating_controls_auto_place: config.floating_controls_auto_place === true,
+      // The panel floats over the plan, so it is compact unless asked otherwise.
+      floating_controls_compact: config.floating_controls_compact !== false,
       selection_zones: SpatialLightColorCard.normalizeSelectionZones(config.selection_zones),
       group_selection_exclusions: Array.isArray(config.group_selection_exclusions) ? config.group_selection_exclusions.filter(id => typeof id === 'string') : [],
       // 'auto' (default): follow the dashboard's Home Assistant theme —
@@ -1054,6 +1058,8 @@ class SpatialLightColorCard extends HTMLElement {
       glow_renderer: config.glow_renderer === 'shared' ? 'shared' : 'individual',
       shared_field_resolution: Number.isFinite(Number(config.shared_field_resolution))?Math.max(96,Math.min(640,Math.round(Number(config.shared_field_resolution)))):192,
       shared_field_adaptive: config.shared_field_adaptive !== false,
+      // Dissolve the light field from one state to the next (drags are never faded).
+      shared_field_crossfade: config.shared_field_crossfade !== false,
       shared_field_backend: ['auto','cpu','worker','webgl'].includes(config.shared_field_backend)?config.shared_field_backend:'cpu',
 
       // Light size customization
@@ -1092,7 +1098,11 @@ class SpatialLightColorCard extends HTMLElement {
         : [],
       show_live_colors: config.show_live_colors === true,
       group_presets: this._normalizeGroupPresets(config.group_presets, config.entities),
-      show_matching_scenes: config.show_matching_scenes === true || (config.show_matching_scenes == null && config.show_save_scene === true),
+      show_matching_scenes: config.show_matching_scenes === true || config.always_show_scenes === true || (config.show_matching_scenes == null && config.show_save_scene === true),
+      // With nothing selected, list every scene that involves this card's lights.
+      always_show_scenes: config.always_show_scenes === true,
+      // Home Assistant label put on scenes saved from the card ('' or false: none).
+      scene_label: config.scene_label === false ? '' : (typeof config.scene_label === 'string' ? config.scene_label.trim().slice(0, 60) : 'Spatial Lights'),
       shuffle_colors: config.shuffle_colors !== false,
       scene_members: this._normalizeSceneMembers(config.scene_members),
       scene_previews: SpatialLightColorCard.normalizeScenePreviews(config.scene_previews),
@@ -1151,6 +1161,8 @@ class SpatialLightColorCard extends HTMLElement {
     // Clear caches on config change
     this._canvasElementCache = null;
     this._sceneCatalog=null;
+    this._cardLightsCache=null;
+    this._sceneLabelLookup=null;
     this._scenePreviewLastScan=0;
     this._customMaskCache = null;
     this._wallMaskCache = null;
@@ -2119,6 +2131,8 @@ class SpatialLightColorCard extends HTMLElement {
     // History and service targeting always see each state transition
     // immediately. Only the visual work is coalesced to an animation frame.
     this._trackExternalChanges(prev,hass);
+    this._settleGesturePreview(prev,hass);
+    if(this._pendingSceneLabels?.size)this._labelSavedScenes();
     const relevant=this._isRelevantHassChange(prev,hass);
     this._queueHassVisualUpdate(relevant);
   }
@@ -2133,7 +2147,7 @@ class SpatialLightColorCard extends HTMLElement {
       if(dirty)this.updateLights(true);
       else {
         this._refreshEntityIcons();
-        if((this._config.show_matching_scenes||this._config.show_save_scene)&&this._selectedLights.size)this._refreshGroupPresets();
+        if((this._config.show_matching_scenes||this._config.show_save_scene)&&(this._selectedLights.size||this._config.always_show_scenes))this._refreshGroupPresets();
       }
     });
   }
@@ -3959,6 +3973,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._els.canvas && typeof window !== 'undefined' && 'ResizeObserver' in window) {
       this._canvasObserver = new ResizeObserver(() => {
         this._repositionLabels();
+        this._placeMultiSelectToggle();
         // Leading + trailing debounce. The leading call keeps the initial
         // layout flush instant (this observer is what renders walls on first
         // paint); during a continuous window resize the per-frame size
@@ -3983,6 +3998,7 @@ class SpatialLightColorCard extends HTMLElement {
     this._attachEventListeners();
     const multi=this.shadowRoot.getElementById('multiSelectToggle');
     if(multi){
+      this._placeMultiSelectToggle();
       multi.addEventListener('pointerdown',e=>e.stopPropagation());
       multi.addEventListener('click',e=>{e.stopPropagation();this._multiSelect=!this._multiSelect;this._lastTap=null;multi.setAttribute('aria-pressed',String(this._multiSelect));this._announce(this._multiSelect?'Multi-select enabled. Tap lights to add or remove.':'Multi-select disabled');});
     }
@@ -4105,6 +4121,10 @@ class SpatialLightColorCard extends HTMLElement {
       .shared-light-field { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; }
       .shared-light-field[hidden] { display:none; }
       .multi-select-toggle { position:absolute; right:8px; top:8px; z-index:48; border:1px solid var(--border-medium); border-radius:999px; padding:6px 9px; min-height:36px; display:flex; align-items:center; gap:4px; background:var(--surface-elevated); color:var(--text-secondary); font:inherit; font-size:11px; cursor:pointer; }
+      .multi-select-toggle[data-corner$="left"] { right:auto; left:8px; }
+      .multi-select-toggle[data-corner^="bottom"] { top:auto; bottom:8px; }
+      .multi-select-toggle.icon-only { padding:0; width:36px; justify-content:center; }
+      .multi-select-toggle.icon-only span { display:none; }
       .multi-select-toggle[aria-pressed="true"] { color:var(--accent-primary); border-color:var(--accent-primary); }
       .multi-select-toggle ha-icon { --mdc-icon-size:18px; }
       .canvas.selecting .multi-select-toggle { visibility:hidden; }
@@ -4631,24 +4651,29 @@ class SpatialLightColorCard extends HTMLElement {
       .group-preset-area { grid-column:1/-1; grid-row:3; order:4; flex:1 1 100%; min-width:0; width:100%; contain:inline-size; display:flex; flex-direction:column; gap:8px; border-top:1px solid var(--border-subtle); padding-top:9px; }
       @media (max-width:768px) { .controls-below.mobile-centered .group-preset-area { grid-row:auto; } }
       .group-preset-area[hidden],.group-preset-area [hidden] { display:none!important; }
-      .scene-strip-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:2px 10px; }
+      .scenes-only > :not(.group-preset-area) { display:none!important; }
+      .scenes-only .group-preset-area { border-top:0; padding-top:0; }
+      .controls-below.scenes-only.visible,.controls-floating.scenes-only.visible { display:block; padding:12px 16px 10px; }
+      .scene-strip-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:2px 10px; min-height:36px; }
       .scene-strip-title { color:var(--text-primary); font-size:13px; font-weight:600; letter-spacing:-.01em; }
       .scene-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:5px; margin-left:auto; }
       .scene-tool,.group-preset-button { display:inline-flex; flex-direction:row; align-items:center; justify-content:center; gap:5px; padding:5px 9px; min-height:36px; max-width:100%; font:inherit; font-size:12px; font-weight:500; color:var(--text-primary); background:transparent; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer; overflow-wrap:anywhere; transition:background var(--transition-fast),border-color var(--transition-fast); }
       .scene-tool-save { background:var(--surface-tertiary); border-color:var(--border-medium); }
       .scene-tool svg { width:17px; height:17px; flex-shrink:0; }
       .scene-rail { display:flex; align-items:stretch; gap:8px; overflow-x:auto; overflow-y:hidden; min-width:0; width:100%; padding:2px 2px 6px; scroll-snap-type:x proximity; scrollbar-width:thin; overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
-      .scene-tile { position:relative; display:flex; flex-direction:column; align-items:stretch; text-align:left; gap:3px; flex:0 0 124px; width:124px; min-width:0; padding:5px 5px 7px; scroll-snap-align:start; font:inherit; color:var(--text-primary); background:var(--surface-tertiary); border:1px solid var(--border-subtle); border-radius:10px; cursor:pointer; transition:background var(--transition-fast),border-color var(--transition-fast); }
+      .scene-tile { position:relative; display:flex; flex-direction:column; align-items:stretch; text-align:left; gap:3px; flex:0 0 auto; width:auto; min-width:112px; max-width:200px; padding:5px 5px 7px; scroll-snap-align:start; font:inherit; color:var(--text-primary); background:var(--surface-tertiary); border:1px solid var(--border-subtle); border-radius:10px; cursor:pointer; transition:background var(--transition-fast),border-color var(--transition-fast); }
       .scene-tile-art { display:block; position:relative; width:100%; min-width:0; }
       .scene-swatch { position:relative; display:flex; align-items:stretch; height:36px; width:100%; border-radius:6px; overflow:hidden; background:var(--surface-primary); box-shadow:inset 0 0 0 1px var(--border-subtle); }
       .scene-band { display:block; min-width:3px; height:100%; }
       .scene-band-off { background:repeating-linear-gradient(135deg,#30343c 0px,#30343c 5px,#24272e 5px,#24272e 10px); }
-      .scene-band-unknown { background:repeating-linear-gradient(135deg,var(--surface-elevated) 0px,var(--surface-elevated) 5px,var(--surface-secondary) 5px,var(--surface-secondary) 10px); }
+      .scene-band-unknown { background:linear-gradient(135deg,#9a9da5,#74777f); }
       .scene-off-label { position:absolute; inset:0; display:grid; place-items:center; font-size:11px; color:#e6e6e6; }
       .scene-swatch-unavailable { align-items:center; justify-content:center; gap:5px; font-size:10px; color:var(--text-secondary); background:var(--surface-secondary); }
       .scene-swatch-unavailable svg { width:18px; height:18px; flex-shrink:0; }
       .scene-tile-name { display:block; padding:1px 3px 0; font-size:12px; font-weight:600; line-height:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .scene-tile-detail { display:block; padding:0 3px; color:var(--text-secondary); font-size:10px; line-height:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .scene-saved-mark { position:absolute; top:4px; left:4px; width:18px; height:18px; border-radius:50%; display:grid; place-items:center; background:rgba(0,0,0,.55); color:#fff; box-shadow:0 0 0 1px rgba(255,255,255,.28); }
+      .scene-saved-mark svg { width:10px; height:10px; }
       .scene-feedback { position:absolute; top:4px; right:4px; width:18px; height:18px; border-radius:50%; display:grid; place-items:center; background:#15261f; color:#dcfce7; font-size:13px; font-weight:700; box-shadow:0 0 0 1px #ffffff50; }
       .scene-spinner { border:2px solid #ffffff55; border-top-color:white; animation:scene-spin .7s linear infinite; }
       @keyframes scene-spin { to{ transform:rotate(360deg); } }
@@ -4660,7 +4685,33 @@ class SpatialLightColorCard extends HTMLElement {
       .scene-tile:not(:disabled):active,.scene-tool:not(:disabled):active { border-color:var(--accent-primary); }
       .controls-floating { max-width:calc(100% - 16px); max-height:calc(100% - 12px); overflow:auto; }
       .controls-floating .slider-group { min-width:min(240px,100%); }
-      @media (pointer:coarse) { .scene-tool,.group-preset-button { min-height:44px; } }
+      /* Compact floating controls: the panel sits on the plan, so every pixel
+         it takes hides part of it. Scene tiles become one-line chips. */
+      .controls-floating.compact .group-preset-area { gap:6px; padding-top:8px; }
+      .controls-floating.compact .scene-tile { display:grid; grid-template-columns:28px auto; grid-template-rows:auto auto; column-gap:7px; row-gap:0; align-items:center; min-width:0; max-width:190px; padding:4px 9px 4px 4px; }
+      .controls-floating.compact .scene-tile-art { grid-row:1/3; width:28px; }
+      .controls-floating.compact .scene-swatch { height:28px; }
+      .controls-floating.compact .scene-swatch-unavailable span,.controls-floating.compact .scene-off-label { display:none; }
+      .controls-floating.compact .scene-tile-name,.controls-floating.compact .scene-tile-detail { padding:0; }
+      .controls-floating.compact .scene-saved-mark { top:-3px; left:-3px; width:13px; height:13px; }
+      .controls-floating.compact .scene-saved-mark svg { width:7px; height:7px; }
+      .controls-floating.compact .scene-feedback { top:5px; right:5px; }
+      .controls-floating.compact .scene-rail { padding-bottom:4px; }
+      @media (min-width:769px) {
+        .controls-floating.compact { padding:10px 14px; gap:8px 14px; }
+        .controls-floating.compact .color-wheel-mini { width:96px; height:96px; }
+        .controls-floating.compact .slider-group { min-width:min(200px,100%); gap:6px; }
+        .controls-floating.compact .slider-value { min-width:46px; font-size:12px; }
+        .controls-floating.compact .history-btn { width:38px; height:38px; }
+        .controls-floating.compact .history-btn::before { inset:2px; }
+        .controls-floating.compact .presets-row { gap:4px; }
+      }
+      @media (min-width:769px) and (pointer:fine) {
+        .controls-floating.compact .scene-tool { min-height:30px; padding:3px 8px; }
+        .controls-floating.compact .scene-strip-header { min-height:30px; }
+      }
+      @media (pointer:coarse) { .scene-tool,.group-preset-button { min-height:44px; } .scene-strip-header { min-height:44px; } }
+      .scenes-only .scene-strip-header { min-height:0; }
       @media (prefers-reduced-motion:reduce) { .scene-spinner { animation:none; } }
       .scene-modal { box-sizing:border-box; margin:auto; width:min(420px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; padding:20px; color:var(--text-primary); background:var(--surface-primary); border:1px solid var(--border-medium); border-radius:16px; box-shadow:0 20px 60px #0005; font:inherit; }
       .scene-modal::backdrop { background:rgba(0,0,0,.52); }
@@ -5486,12 +5537,64 @@ class SpatialLightColorCard extends HTMLElement {
     return {x:Math.max(0,Math.min(Math.max(0,cw-pw),x)),y:Math.max(0,Math.min(Math.max(0,ch-ph),y))};
   }
 
+  /**
+   * The Multi-select button sits on the plan. Put it in the corner where it
+   * covers no light or canvas element (top right first, as before); when
+   * every corner is taken, shrink it to its icon in the least crowded one.
+   * The choice depends only on the layout, so the button does not wander.
+   */
+  static chooseToggleCorner(cw, ch, full, icon, rects, inset = 8) {
+    const corners = ['top-right', 'top-left', 'bottom-right', 'bottom-left'];
+    const covered = (corner, size) => {
+      const x = corner.endsWith('left') ? inset : cw - inset - size.w;
+      const y = corner.startsWith('top') ? inset : ch - inset - size.h;
+      return rects.filter(r => r.x < x + size.w && r.x + r.w > x && r.y < y + size.h && r.y + r.h > y).length;
+    };
+    for (const corner of corners) if (covered(corner, full) === 0) return { corner, iconOnly: false };
+    let best = null;
+    for (const corner of corners) {
+      const count = covered(corner, icon);
+      if (!best || count < best.count) best = { corner, iconOnly: true, count };
+    }
+    return { corner: best.corner, iconOnly: true };
+  }
+
+  _placeMultiSelectToggle() {
+    const button = this.shadowRoot?.getElementById('multiSelectToggle'), canvas = this._els?.canvas;
+    if (!button || !canvas) return;
+    const cw = canvas.clientWidth, ch = canvas.clientHeight;
+    if (!cw || !ch) return;
+    const origin = canvas.getBoundingClientRect();
+    const rects = [...canvas.querySelectorAll('.light,.canvas-element')].map(el => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
+    }).filter(r => r.w > 0 && r.h > 0);
+    button.classList.remove('icon-only');
+    const full = { w: button.offsetWidth, h: button.offsetHeight };
+    const choice = SpatialLightColorCard.chooseToggleCorner(cw, ch, full, { w: 36, h: Math.max(36, full.h) }, rects);
+    button.classList.toggle('icon-only', choice.iconOnly);
+    if (button.dataset.corner !== choice.corner) button.dataset.corner = choice.corner;
+  }
+
+  _controlsWanted() {
+    return !!(this._config.always_show_controls || this._selectedLights.size > 0 || this._config.default_entity);
+  }
+
+  /**
+   * `always_show_scenes` with nothing for the wheel and sliders to act on:
+   * the controls block shows the scene strip alone.
+   */
+  _scenesOnly() {
+    return !!(this._config.always_show_scenes && !this._controlsWanted() && this._getMatchingScenes().length);
+  }
+
   _syncFloatingControls() {
     const panel=this._els?.controlsFloating;
     this._els?.canvas?.classList.toggle('selecting',this._floatingSelectionPointer!=null||this._selectionPointerId!=null);
     const multi=this.shadowRoot?.getElementById('multiSelectToggle');if(multi)multi.setAttribute('aria-pressed',String(!!this._multiSelect));
     if(!panel)return;
-    const wanted=!!(this._config.always_show_controls||this._selectedLights.size||this._config.default_entity);
+    const scenesOnly=this._scenesOnly(),wanted=this._controlsWanted()||scenesOnly;
+    panel.classList.toggle('scenes-only',scenesOnly);
     const selecting=this._config.floating_controls_hide_during_selection&&this._floatingSelectionPointer!=null;
     panel.classList.toggle('selection-in-progress',!!selecting);
     panel.classList.toggle('visible',wanted&&!selecting);
@@ -5647,7 +5750,7 @@ class SpatialLightColorCard extends HTMLElement {
     const brightnessColor = Array.isArray(avgState.color) ? `rgb(${avgState.color.join(',')})` : 'var(--accent-primary)';
     const presetsHtml = this._renderPresetsContent();
     return `
-      <div class="controls-floating ${visible ? 'visible' : ''}${this._config.undo ? ' has-history' : ''}${this._config.floating_controls_draggable?' draggable':''}" id="controlsFloating" role="region" aria-label="Light controls">
+      <div class="controls-floating ${visible ? 'visible' : ''}${this._config.floating_controls_compact ? ' compact' : ''}${this._config.undo ? ' has-history' : ''}${this._config.floating_controls_draggable?' draggable':''}" id="controlsFloating" role="region" aria-label="Light controls">
         ${this._config.floating_controls_draggable?'<button type="button" class="floating-drag-handle" title="Drag to move; double-click or Home to reset" aria-label="Move light controls with arrow keys; Home resets"><svg width="24" height="8" viewBox="0 0 24 8" aria-hidden="true"><path d="M4 2H20M4 6H20" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>':''}
         <canvas id="colorWheelMini" class="color-wheel-mini" width="256" height="256" role="img" aria-label="Color picker"></canvas>
         <div class="slider-group">
@@ -5681,7 +5784,7 @@ class SpatialLightColorCard extends HTMLElement {
     const centered = this._config.mobile_controls_layout === 'centered';
     const presetsHtml = this._renderPresetsContent(centered);
     return `
-      <div class="controls-below ${(this._config.always_show_controls || this._selectedLights.size > 0 || this._config.default_entity) ? 'visible' : ''}${this._config.undo ? ' has-history' : ''}${this._config.show_power_button ? ' has-power' : ''}${centered ? ' mobile-centered' : ' mobile-compact'}" id="controlsBelow" role="region" aria-label="Light controls">
+      <div class="controls-below ${this._controlsWanted() ? 'visible' : this._scenesOnly() ? 'visible scenes-only' : ''}${this._config.undo ? ' has-history' : ''}${this._config.show_power_button ? ' has-power' : ''}${centered ? ' mobile-centered' : ' mobile-compact'}" id="controlsBelow" role="region" aria-label="Light controls">
         <canvas id="colorWheelMini" class="color-wheel-mini" width="256" height="256" role="img" aria-label="Color picker"></canvas>
         <div class="slider-group">
           <div class="slider-row">
@@ -5824,8 +5927,14 @@ class SpatialLightColorCard extends HTMLElement {
   _bindSliderGesture(el) {
     if (!el) return;
 
-    const updateVisuals = () => {
+    const gestureKind = el.id === 'brightnessSlider' ? 'brightness'
+      : el.id === 'temperatureSlider' ? 'temperature'
+      : null;
+
+    // `preview` draws the value on the plan; the lights get it on release.
+    const updateVisuals = (preview) => {
       this._updateSliderVisual(el);
+      if (preview && gestureKind) this._previewGesture(gestureKind, parseInt(el.value, 10));
       // Manually update labels since programmatic changes don't fire input events
       if (el.id === 'brightnessSlider' && this._els.brightnessValue) {
         const pct = Math.round((parseInt(el.value, 10) / 255) * 100);
@@ -5844,10 +5953,6 @@ class SpatialLightColorCard extends HTMLElement {
       locked: false
     };
 
-    const gestureKind = el.id === 'brightnessSlider' ? 'brightness'
-      : el.id === 'temperatureSlider' ? 'temperature'
-      : null;
-
     el.addEventListener('pointerdown', (e) => {
       // Prevent default browser dragging to ensure we handle the gesture
       e.preventDefault();
@@ -5863,9 +5968,10 @@ class SpatialLightColorCard extends HTMLElement {
       // slider while the user's finger is down.
       if (gestureKind) this._activeSliderGesture = gestureKind;
 
-      // Immediate update on tap start
+      // Immediate update on tap start. A touch may still turn out to be a
+      // page scroll, so only a mouse press previews on the plan right away.
       this._applyPointerValue(el, e.clientX);
-      updateVisuals();
+      updateVisuals(e.pointerType === 'mouse');
     });
 
     el.addEventListener('pointermove', (e) => {
@@ -5882,7 +5988,8 @@ class SpatialLightColorCard extends HTMLElement {
           // Vertical scroll detected - Revert interaction
           state.isScrolling = true;
           el.value = state.startValue;
-          updateVisuals();
+          updateVisuals(false);
+          this._clearGesturePreview();
           if (this._activeSliderGesture === gestureKind) this._activeSliderGesture = null;
           try { el.releasePointerCapture(e.pointerId); } catch (_) { /* may not have capture */ }
           return;
@@ -5891,7 +5998,7 @@ class SpatialLightColorCard extends HTMLElement {
 
       // If we aren't scrolling, follow the finger
       this._applyPointerValue(el, e.clientX);
-      updateVisuals();
+      updateVisuals(state.locked || e.pointerType === 'mouse');
     });
 
     const endInteraction = (e) => {
@@ -5901,7 +6008,8 @@ class SpatialLightColorCard extends HTMLElement {
       if (this._activeSliderGesture === gestureKind) this._activeSliderGesture = null;
 
       if (!state.isScrolling) {
-        // Commit change
+        // Commit change: the one command of this gesture
+        if (gestureKind) this._previewGesture(gestureKind, parseInt(el.value, 10));
         if (el.id === 'brightnessSlider') {
           this._pendingBrightness = parseInt(el.value, 10);
           this._handleBrightnessChange();
@@ -5909,6 +6017,9 @@ class SpatialLightColorCard extends HTMLElement {
           this._pendingTemperature = parseInt(el.value, 10);
           this._handleTemperatureChange();
         }
+        this._commitGesturePreview();
+      } else {
+        this._clearGesturePreview();
       }
     };
 
@@ -6104,7 +6215,7 @@ class SpatialLightColorCard extends HTMLElement {
     }
     this._colorWheelLongPressed = false;
     this._largeWheelGesture = null;
-    this._cancelLiveWheelThrottle();
+    this._clearGesturePreview();
     for (const kind of Object.keys(this._sliderCommitTimers)) {
       if (this._sliderCommitTimers[kind]) {
         clearTimeout(this._sliderCommitTimers[kind]);
@@ -6208,12 +6319,17 @@ class SpatialLightColorCard extends HTMLElement {
           this._colorWheelActive = false;
           e.target.releasePointerCapture?.(e.pointerId);
           if (navigator.vibrate) navigator.vibrate(30);
+          this._clearGesturePreview();
           this._openLargeColorWheel();
         }, longPressDelay);
 
-        // Always store as pending — never apply immediately during long-press window
+        // Nothing is sent before release. A mouse press previews at once; a
+        // touch waits for movement, because it may be the start of a scroll.
         const color = this._getColorWheelColorAtEvent(e);
-        if (color) this._colorWheelGesture.pendingColor = color;
+        if (color) {
+          this._colorWheelGesture.pendingColor = color;
+          if (!isTouchLike) this._previewGesture('color', color);
+        }
       });
       this._els.colorWheel.addEventListener('pointermove', (e) => {
         if (this._colorWheelActive) {
@@ -6228,10 +6344,6 @@ class SpatialLightColorCard extends HTMLElement {
               clearTimeout(this._colorWheelLongPressTimer);
               this._colorWheelLongPressTimer = null;
               gesture.longPressActive = false;
-              // Now that long-press is cancelled, apply the deferred pending color (mouse only)
-              if (!gesture.isTouch && gesture.pendingColor) {
-                this._applyColorWheelSelectionLive(gesture.pendingColor);
-              }
             }
           }
 
@@ -6239,21 +6351,17 @@ class SpatialLightColorCard extends HTMLElement {
           if (scrollPos.x !== gesture.startScroll.x || scrollPos.y !== gesture.startScroll.y) {
             gesture.scrolled = true;
             if (this._colorWheelLongPressTimer) { clearTimeout(this._colorWheelLongPressTimer); this._colorWheelLongPressTimer = null; }
+            this._clearGesturePreview();
             return;
           }
 
           const color = this._getColorWheelColorAtEvent(e);
           if (!color) return;
 
-          if (gesture.isTouch) {
-            gesture.pendingColor = color;
-          } else if (!gesture.longPressActive) {
-            // Only apply live for mouse after long-press window has passed
-            e.preventDefault();
-            this._applyColorWheelSelectionLive(color);
-          } else {
-            gesture.pendingColor = color;
-          }
+          // The plan follows the pointer; the lights get one command on release.
+          if (!gesture.isTouch) e.preventDefault();
+          gesture.pendingColor = color;
+          this._previewGesture('color', color);
         }
       });
       this._els.colorWheel.addEventListener('pointerup', (e) => {
@@ -6274,12 +6382,14 @@ class SpatialLightColorCard extends HTMLElement {
         this._colorWheelGesture = null;
         if (!gesture || gesture.pointerId !== e.pointerId) return;
 
-        // Apply pending color on release (for both touch and mouse with deferred long-press).
-        // The release commit is authoritative: drop any queued trailing live apply first.
-        if (!gesture.scrolled) {
-          this._cancelLiveWheelThrottle();
-          const color = this._getColorWheelColorAtEvent(e) || gesture.pendingColor;
-          if (color) this._applyColorWheelSelection(color);
+        // The release is the only point at which the colour is sent.
+        const color = gesture.scrolled ? null : (this._getColorWheelColorAtEvent(e) || gesture.pendingColor);
+        if (color) {
+          this._previewGesture('color', color);
+          this._applyColorWheelSelection(color);
+          this._commitGesturePreview();
+        } else {
+          this._clearGesturePreview();
         }
       });
       this._els.colorWheel.addEventListener('pointercancel', (e) => {
@@ -6288,7 +6398,7 @@ class SpatialLightColorCard extends HTMLElement {
         this._colorWheelLongPressed = false;
         e.target.releasePointerCapture?.(e.pointerId);
         this._colorWheelGesture = null;
-        this._cancelLiveWheelThrottle();
+        this._clearGesturePreview();
       });
     }
     // Preset click and highlight handlers (color + temperature)
@@ -6345,6 +6455,7 @@ class SpatialLightColorCard extends HTMLElement {
       timers[kind] = null;
       if (kind === 'brightness') this._handleBrightnessChange();
       else this._handleTemperatureChange();
+      this._commitGesturePreview();
     }, COMMIT_DEBOUNCE);
   }
 
@@ -7330,7 +7441,8 @@ class SpatialLightColorCard extends HTMLElement {
     this._colorWheelLongPressStart = null;
     this._colorWheelGesture = null;
     this._colorWheelActive = false;
-    this._cancelLiveWheelThrottle();
+    // A released gesture's preview is waiting for Home Assistant, not for the pointer: keep it.
+    if (!this._gesturePreview?.committed) this._clearGesturePreview();
     this._suppressPresetClick = false;
     // H12: commit any pending slider value so end-of-gesture survives DOM rebuild.
     this._activeSliderGesture = null;
@@ -7573,7 +7685,7 @@ class SpatialLightColorCard extends HTMLElement {
     const x = (e.clientX - rect.left) * (canvas.width / rect.width);
     const y = (e.clientY - rect.top) * (canvas.height / rect.height);
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     // Clamp to canvas bounds — Firefox throws IndexSizeError when sx === width.
     const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(x)));
@@ -8434,7 +8546,9 @@ class SpatialLightColorCard extends HTMLElement {
     const a = this._hass?.states?.[id]?.attributes || {};
     // Native HA scenes publish entity_id, including any non-light entities.
     // An explicit mapping cannot override those authoritative members.
-    if ('entity_id' in a) return this._expandLightMembers(a.entity_id);
+    // A member that no longer exists cannot be changed by the scene; it must
+    // not hide the scene.
+    if ('entity_id' in a) return this._expandLightMembers(this._existingSceneMembers(a.entity_id));
     const reg = this._hass?.entities?.[id];
     if (reg?.platform === 'hue' && reg.device_id) {
       const candidates = hueGroups.get(reg.device_id) || [];
@@ -8444,6 +8558,44 @@ class SpatialLightColorCard extends HTMLElement {
       }
     }
     return this._expandLightMembers(this._config.scene_members?.[id]);
+  }
+
+  _existingSceneMembers(ids) {
+    return Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && this._hass?.states?.[id]) : ids;
+  }
+
+  /**
+   * The lights a scene is known to change, for the list shown with nothing
+   * selected. Unlike `_resolveSceneMembers` this does not give up on a scene
+   * that also contains other devices or a group whose members are unknown:
+   * that list answers "which scenes involve this plan", not "which scenes
+   * change only the selection".
+   */
+  _sceneLights(id) {
+    const ids = this._hass?.states?.[id]?.attributes?.entity_id;
+    const lights = new Set();
+    if (!Array.isArray(ids)) return lights;
+    for (const member of this._existingSceneMembers(ids)) {
+      if (!/^light\.[a-z0-9_]+$/.test(member)) continue;
+      const leaves = this._expandLightMembers([member]);
+      if (leaves) leaves.forEach(leaf => lights.add(leaf)); else lights.add(member);
+    }
+    return lights;
+  }
+
+  /** Every light this card shows or controls, with the members of its groups. */
+  _cardLights(catalog) {
+    const cached = this._cardLightsCache;
+    if (cached && cached.config === this._config && cached.catalog === catalog) return cached.lights;
+    const lights = new Set();
+    for (const id of [...(this._config.entities || []), this._config.default_entity]) {
+      if (typeof id !== 'string' || !id.startsWith('light.')) continue;
+      lights.add(id);
+      const leaves = this._expandLightMembers([id]);
+      if (leaves) leaves.forEach(leaf => lights.add(leaf));
+    }
+    this._cardLightsCache = { config: this._config, catalog, lights };
+    return lights;
   }
 
   _sceneMembershipCatalog(force=false) {
@@ -8472,10 +8624,14 @@ class SpatialLightColorCard extends HTMLElement {
     }
     const scenes=[];
     for(const id of sceneIds){
-      const st=states[id],members=this._resolveSceneMembers(id,hueGroups);
-      if(!members?.size)continue;
+      // `members` is the strict set used to match a selection (null when the
+      // scene also changes something else); `lights` is every light it is
+      // known to change.
+      const st=states[id],strict=this._resolveSceneMembers(id,hueGroups),members=strict?.size?strict:null;
+      const lights=members||this._sceneLights(id);
+      if(!lights.size)continue;
       const a=st.attributes||{};
-      scenes.push({id,name:a.name||a.friendly_name||id,count:members.size,available:st.state!=='unavailable',members});
+      scenes.push({id,name:a.name||a.friendly_name||id,count:lights.size,available:st.state!=='unavailable',members,lights});
     }
     const catalog={states,registry,zigbee:this._zigbeeGroups,manual,signature,scenes,selectionKey:null,matches:null};
     if(!force)this._sceneCatalog=catalog;
@@ -8483,12 +8639,22 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _getMatchingScenes(force=false) {
-    if (!this._config.show_matching_scenes || !this._selectedLights.size) return [];
+    if (!this._config.show_matching_scenes) return [];
+    if (!this._selectedLights.size) {
+      if (!this._config.always_show_scenes) return [];
+      // Nothing selected: every scene that involves this card's lights, by name.
+      const catalog=this._sceneMembershipCatalog(force),card=this._cardLights(catalog);
+      if(!force&&catalog.selectionKey===''&&catalog.card===card)return catalog.matches;
+      const all=catalog.scenes.filter(m=>[...m.lights].some(id=>card.has(id))).map(m=>({...m,selectedCount:0,exact:true}));
+      all.sort((a,b)=>String(a.name).localeCompare(String(b.name),undefined,{numeric:true,sensitivity:'base'})||a.id.localeCompare(b.id));
+      if(!force){catalog.selectionKey='';catalog.card=card;catalog.matches=all;}
+      return all;
+    }
     const selected=this._selectedSceneLightMembers();
     if(!selected?.size)return [];
     const catalog=this._sceneMembershipCatalog(force),selectionKey=JSON.stringify([...selected].sort());
     if(!force&&catalog.selectionKey===selectionKey)return catalog.matches;
-    const matches=catalog.scenes.filter(m=>[...m.members].every(id=>selected.has(id))).map(m=>({...m,selectedCount:selected.size,exact:m.count===selected.size}));
+    const matches=catalog.scenes.filter(m=>m.members&&[...m.members].every(id=>selected.has(id))).map(m=>({...m,selectedCount:selected.size,exact:m.count===selected.size}));
     matches.sort((a,b)=>Number(b.exact)-Number(a.exact)||b.count-a.count||String(a.name).localeCompare(String(b.name))||a.id.localeCompare(b.id));
     if(!force){catalog.selectionKey=selectionKey;catalog.matches=matches;}
     return matches;
@@ -8625,18 +8791,91 @@ class SpatialLightColorCard extends HTMLElement {
     while(this._scenePreviewCache.size>160)this._scenePreviewCache.delete(this._scenePreviewCache.keys().next().value);
   }
 
-  _sceneTile({key,attrs,name,detail,available,preview}) {
+  _sceneTile({key,attrs,name,detail,available,preview,saved=false}) {
     const esc=v=>this._escapeHtml(v),feedback=this._sceneFeedback?.get(key),busy=feedback==='busy',done=feedback==='done';
     const palette=preview?.palette||[],source=preview?.source||'Color preview unavailable';
-    const title=name+' · '+detail+' · '+source+(available?'':' · Unavailable');
+    const title=name+' · '+detail+(saved?' · Saved from this card':'')+' · '+source+(available?'':' · Unavailable');
     return '<button type="button" class="scene-tile" data-scene-key="'+esc(key)+'" '+attrs+' '+(!available?'disabled ':'')+(busy?'aria-busy="true" aria-disabled="true" ':'')+'title="'+esc(title)+'" aria-label="'+esc(title)+'">'+
-      '<span class="scene-tile-art">'+this._scenePaletteHtml(palette,source)+(busy?'<span class="scene-feedback scene-spinner" aria-hidden="true"></span>':done?'<span class="scene-feedback" aria-hidden="true">✓</span>':'')+'</span>'+
+      '<span class="scene-tile-art">'+this._scenePaletteHtml(palette,source)+(saved?'<span class="scene-saved-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2z"/></svg></span>':'')+(busy?'<span class="scene-feedback scene-spinner" aria-hidden="true"></span>':done?'<span class="scene-feedback" aria-hidden="true">✓</span>':'')+'</span>'+
       '<span class="scene-tile-name">'+esc(name)+'</span><span class="scene-tile-detail">'+esc(detail)+'</span></button>';
+  }
+
+  /** ---------- Label for scenes saved from the card ---------- */
+
+  /**
+   * Scenes saved from the card carry a Home Assistant label (`scene_label`),
+   * so they can be told apart and filtered in Settings → Scenes, and the card
+   * marks them in its strip. The label id is looked up by name once.
+   */
+  _sceneLabelId() {
+    const name=this._config.scene_label;
+    if(!name||typeof this._hass?.callWS!=='function')return null;
+    const cache=this._sceneLabelLookup;
+    if(cache&&cache.name===name)return cache.id;
+    const lookup=this._sceneLabelLookup={name,id:null,promise:null};
+    lookup.promise=Promise.resolve().then(()=>this._hass.callWS({type:'config/label_registry/list'})).then(list=>{
+      const hit=(Array.isArray(list)?list:[]).find(l=>String(l?.name||'').toLowerCase()===name.toLowerCase());
+      lookup.id=hit?.label_id||null;
+      if(lookup.id&&this._sceneLabelLookup===lookup&&this.isConnected)this._refreshGroupPresets();
+      return lookup.id;
+    }).catch(()=>null);
+    return null;
+  }
+
+  _isCardSavedScene(id) {
+    const labels=this._hass?.entities?.[id]?.labels;
+    if(!Array.isArray(labels)||!labels.length)return false;
+    const labelId=this._sceneLabelId();
+    return !!labelId&&labels.includes(labelId);
+  }
+
+  /**
+   * After a save: once the new scene's entity exists (found by the config id
+   * it was saved under, never by name), put the label on it. Labels are
+   * optional: a failure leaves the scene saved and is only logged.
+   */
+  _labelSavedScenes() {
+    const pending=this._pendingSceneLabels;
+    if(!pending?.size||!this._config.scene_label||typeof this._hass?.callWS!=='function')return;
+    const states=this._hass.states||{},now=Date.now();
+    for(const [configId,since] of [...pending]){
+      const entityId=Object.keys(states).find(id=>id.startsWith('scene.')&&String(states[id]?.attributes?.id)===configId);
+      if(!entityId){if(now-since>60000)pending.delete(configId);continue;}
+      pending.delete(configId);
+      const hass=this._hass,name=this._config.scene_label;
+      this._sceneLabelId();
+      Promise.resolve(this._sceneLabelLookup.promise).then(async found=>{
+        let labelId=found;
+        if(!labelId){
+          labelId=(await hass.callWS({type:'config/label_registry/create',name,icon:'mdi:floor-plan'}))?.label_id;
+          if(this._sceneLabelLookup?.name===name)this._sceneLabelLookup.id=labelId||null;
+        }
+        if(!labelId)return;
+        const existing=hass.entities?.[entityId]?.labels||[];
+        await hass.callWS({type:'config/entity_registry/update',entity_id:entityId,labels:[...new Set([...existing,labelId])]});
+        if(this.isConnected)this._refreshGroupPresets();
+      }).catch(err=>console.warn('[spatial-light-card] could not label the saved scene:',err));
+    }
+  }
+
+  /** The card entities a scene or combination tile changes: its lights, and any group on the plan whose members it covers. */
+  _sceneTileEntities(tile) {
+    let lights=null;
+    if(tile.dataset.matchingScene)lights=this._getMatchingScenes().find(m=>m.id===tile.dataset.matchingScene)?.lights;
+    else if(tile.dataset.groupPreset!==undefined)lights=new Set(Object.keys(this._config.group_presets?.[Number(tile.dataset.groupPreset)]?.states||{}));
+    if(!lights?.size)return null;
+    const ids=[...lights];
+    for(const id of this._config.entities||[]){
+      if(lights.has(id)||!id.startsWith('light.'))continue;
+      const members=this._expandLightMembers([id]);
+      if(members?.size&&[...members].every(m=>lights.has(m)))ids.push(id);
+    }
+    return ids;
   }
 
   _renderMatchingSceneContent() {
     return this._getMatchingScenes().map(m=>this._sceneTile({key:'scene:'+m.id,attrs:'data-matching-scene="'+this._escapeHtml(m.id)+'"',name:m.name,
-      detail:m.exact?(m.count===1?'1 light':m.count+' lights'):m.count+' of '+m.selectedCount+' lights',available:m.available,preview:this._scenePreview(m.id)})).join('');
+      detail:(m.exact?(m.count===1?'1 light':m.count+' lights'):m.count+' of '+m.selectedCount+' lights')+(this._isCardSavedScene(m.id)?' · from this card':''),available:m.available,preview:this._scenePreview(m.id),saved:this._isCardSavedScene(m.id)})).join('');
   }
 
   async _applySceneTile(key,apply) {
@@ -8659,9 +8898,10 @@ class SpatialLightColorCard extends HTMLElement {
     const scene = this._getMatchingScenes(true).find(m => m.id === id && m.available);
     if (!scene) return false;
     try {
-      this._captureUndo('scene', [...scene.members]);
+      const lights=[...(scene.lights||scene.members||[])];
+      this._captureUndo('scene', lights);
       await this._svc('scene','turn_on',{entity_id:id});
-      this._announceApplied(scene.name,[...scene.members]);
+      this._announceApplied(scene.name,lights);
       return true;
     } catch (err) {
       this._announce('Scene activation failed: '+scene.name);
@@ -8916,7 +9156,7 @@ class SpatialLightColorCard extends HTMLElement {
     const dialog=document.createElement('dialog');dialog.className='scene-modal';dialog.setAttribute('aria-labelledby','sceneSaveTitle');
     dialog.innerHTML='<form class="scene-modal-form"><div class="scene-modal-heading"><h3 id="sceneSaveTitle">Save scene</h3><button type="button" class="scene-modal-close" aria-label="Close">×</button></div>'+
       this._scenePaletteHtml(this._scenePalette(entities),'Current captured light states')+
-      '<p>Save the current look of <strong>'+count+' selected '+(count===1?'light':'lights')+'</strong>. Other lights won’t be changed.</p><label for="sceneName">Scene name</label><input id="sceneName" name="name" type="text" maxlength="120" placeholder="e.g. Movie night" autocomplete="off" required>'+
+      '<p>Save the current look of <strong>'+count+' selected '+(count===1?'light':'lights')+'</strong>. The scene will change only these lights.</p><label for="sceneName">Scene name</label><input id="sceneName" name="name" type="text" maxlength="120" placeholder="e.g. Movie night" autocomplete="off" required>'+
       '<div class="scene-modal-actions"><button type="button" data-scene-cancel>Cancel</button><button type="submit" data-scene-confirm class="scene-primary" disabled>Save scene</button></div></form>';
     this.shadowRoot.append(dialog);
     const input=dialog.querySelector('#sceneName'),confirm=dialog.querySelector('[data-scene-confirm]');
@@ -8946,11 +9186,12 @@ class SpatialLightColorCard extends HTMLElement {
     try{
       await this._hass.callApi('POST','config/scene/config/'+id,{id,name,entities});
       this._rememberSavedScenePreview(id,entities);
+      if(this._config.scene_label){(this._pendingSceneLabels ||= new Map()).set(id,Date.now());this._labelSavedScenes();}
       const message='Saved scene: '+name+' ('+Object.keys(entities).length+' lights)';
       this._announce(message);
       if(typeof this.dispatchEvent==='function')this.dispatchEvent(new CustomEvent('hass-notification',{detail:{message},bubbles:true,composed:true}));
       return true;
-    }catch(err){this._announce('Scene not saved: '+String(err?.message||err));window.alert('Home Assistant could not save the scene. Scene editing permission and scenes.yaml configuration are required.');return false;}
+    }catch(err){this._announce('Scene not saved: '+String(err?.message||err));const failed='Scene not saved. Home Assistant needs scene editing permission and a scenes.yaml include for scenes saved from the interface.';if(typeof this.dispatchEvent==='function')this.dispatchEvent(new CustomEvent('hass-notification',{detail:{message:failed},bubbles:true,composed:true}));return false;}
     finally{this._savingScene=false;if(this.shadowRoot)this._refreshGroupPresets();}
   }
 
@@ -8987,7 +9228,11 @@ class SpatialLightColorCard extends HTMLElement {
     const {buttons,save}=this._renderSelectionActions(),tools=this._renderShuffleContent()+save;
     if(!area.querySelector('.scene-strip-header')){
       area.innerHTML='<div class="scene-strip-header"><strong class="scene-strip-title">Scenes</strong><div class="scene-tools"></div></div><div class="scene-rail" role="group" aria-label="Scenes and combinations for selected lights" tabindex="0"></div><div class="scene-scripts" role="group" aria-label="Selection scripts"></div>';
-      area.querySelector('.scene-rail').addEventListener('scroll',()=>this._scheduleScenePreviews(),{passive:true});
+      const rail=area.querySelector('.scene-rail');
+      rail.addEventListener('scroll',()=>this._scheduleScenePreviews(),{passive:true});
+      // Pointing at a tile shows on the plan which lights it changes.
+      rail.addEventListener('pointerover',e=>{if(e.pointerType==='mouse'){const tile=e.target.closest('.scene-tile');this._highlightEntities(tile?this._sceneTileEntities(tile):null);}});
+      rail.addEventListener('pointerleave',e=>{if(e.pointerType==='mouse')this._highlightEntities(null);});
     }
     const rail=area.querySelector('.scene-rail'),toolbar=area.querySelector('.scene-tools'),scripts=area.querySelector('.scene-scripts'),header=area.querySelector('.scene-strip-header');
     const selectionKey=JSON.stringify([...this._selectedLights].sort());
@@ -9000,6 +9245,15 @@ class SpatialLightColorCard extends HTMLElement {
     toolbar.hidden=!tools;
     area.hidden=!tiles&&!tools&&!buttons;
     if(!area.hidden&&tiles&&(changed||!this._scenePreviewLastScan||Date.now()-this._scenePreviewLastScan>60000))this._scheduleScenePreviews();
+    // Scenes can appear or go while nothing else on the card changes: keep
+    // the strip-alone state of the controls block in step with the list.
+    const container=area.parentElement,scenesOnly=this._scenesOnly();
+    if(container&&container.classList.contains('scenes-only')!==scenesOnly){
+      if(container===this._els.controlsBelow){
+        container.classList.toggle('visible',this._controlsWanted()||scenesOnly);
+        container.classList.toggle('scenes-only',scenesOnly);
+      }else this._syncFloatingControls();
+    }
   }
 
   async _applyGroupPreset(index) {
@@ -9087,12 +9341,12 @@ class SpatialLightColorCard extends HTMLElement {
     });
   }
 
-  _applyColorWheelSelection(rgb, { announce = true } = {}) {
+  _applyColorWheelSelection(rgb) {
     const controlled = this._getControlledEntities();
     if (controlled.length === 0 || !rgb) return;
 
-    this._captureUndo('color', controlled, { live: !announce });
-    if (announce) this._announceApplied('Color', controlled);
+    this._captureUndo('color', controlled);
+    this._announceApplied('Color', controlled);
 
     // Cover as many selected lights as possible with Z2M group entities so
     // each group becomes a single Zigbee groupcast; leftover bulbs go out as
@@ -9109,39 +9363,112 @@ class SpatialLightColorCard extends HTMLElement {
       .catch(err => console.warn('[spatial-light-card] light.turn_on (rgb) failed:', err));
   }
 
+  /** ---------- Gesture preview (nothing is sent before release) ---------- */
+
   /**
-   * Throttled variant for live (mid-drag) application. Leading edge applies
-   * immediately for responsiveness; while the gate is closed the newest color
-   * accumulates and flushes on the trailing edge, so the lights always end on
-   * the color under the cursor without a call per pointermove.
+   * The state the plan draws for an entity. While the colour wheel or a
+   * slider is being dragged the card sends nothing: one command per gesture,
+   * because a stream of commands floods Zigbee and similar networks. The
+   * value under the pointer is drawn here instead. Only drawing code reads
+   * this; service calls, undo and the controls use the reported state.
    */
-  _applyColorWheelSelectionLive(rgb) {
-    const LIVE_APPLY_INTERVAL = 150; // ms → at most ~7 calls/sec
-    if (!rgb) return;
-    if (this._liveWheelTimer != null) {
-      this._liveWheelPendingRgb = rgb;
-      return;
-    }
-    this._applyColorWheelSelection(rgb, { announce: false });
-    this._liveWheelTimer = setTimeout(() => {
-      this._liveWheelTimer = null;
-      const pending = this._liveWheelPendingRgb;
-      this._liveWheelPendingRgb = null;
-      if (pending) this._applyColorWheelSelectionLive(pending);
-    }, LIVE_APPLY_INTERVAL);
+  _visualState(id) {
+    const preview = this._gesturePreview;
+    return (preview && preview.states.get(id)) || this._hass?.states?.[id];
   }
 
   /**
-   * Drop any queued trailing live apply. Called before the release commit
-   * (which supersedes it) and from gesture aborts — a stale trailing color
-   * must never land after the final one.
+   * Draw `value` on the plan as if it had been applied to the controlled
+   * lights. kind: 'color' ([r, g, b]), 'temperature' (kelvin) or
+   * 'brightness' (0-255, honouring `relative_brightness`).
    */
-  _cancelLiveWheelThrottle() {
-    if (this._liveWheelTimer != null) {
-      clearTimeout(this._liveWheelTimer);
-      this._liveWheelTimer = null;
+  _previewGesture(kind, value) {
+    if (!this._hass || value == null) return;
+    const controlled = this._getControlledEntities();
+    if (controlled.length === 0) return;
+    const capability = kind === 'color' ? 'rgb' : kind === 'temperature' ? 'color_temp' : 'brightness';
+    const targets = this._getServiceTargets(this._expandUndoTargets(controlled), capability);
+    let relative = null;
+    if (kind === 'brightness' && this._config.relative_brightness) {
+      const ids = this._relativeBrightnessTargets(controlled);
+      const scaled = SpatialLightColorCard.scaleBrightnessRatios(this._relativeBrightnessLevels(ids), value);
+      relative = new Map(ids.map((id, i) => [id, scaled[i]]));
     }
-    this._liveWheelPendingRgb = null;
+    const old = this._gesturePreview;
+    // A gesture that starts before Home Assistant has reported the previous
+    // one builds on what was asked for, not on the stale report.
+    const states = new Map(old ? old.states : []);
+    for (const id of targets) {
+      const base = states.get(id) || this._hass.states[id];
+      const attributes = { ...base.attributes };
+      let state = 'on';
+      if (kind === 'color') {
+        attributes.rgb_color = value;
+        attributes.color_mode = 'rgb';
+      } else if (kind === 'temperature') {
+        attributes.rgb_color = this._kelvinToRgb(value);
+        attributes.color_temp_kelvin = value;
+        attributes.color_mode = 'color_temp';
+      } else {
+        const level = relative && relative.has(id) ? relative.get(id) : value;
+        if (level <= 0) state = 'off'; else attributes.brightness = level;
+      }
+      states.set(id, { ...base, state, attributes });
+    }
+    if (this._previewTimer != null) { clearTimeout(this._previewTimer); this._previewTimer = null; }
+    this._gesturePreview = { states, committed: false };
+    this._schedulePreviewPaint(states.keys());
+  }
+
+  /**
+   * The gesture ended and its command went out: keep showing the asked-for
+   * value until Home Assistant reports each light (see `_settleGesturePreview`),
+   * so the plan does not flash back to the old state in between. Lights that
+   * never report fall back to the truth after PREVIEW_HOLD_MS.
+   */
+  _commitGesturePreview() {
+    const preview = this._gesturePreview;
+    if (!preview) return;
+    preview.committed = true;
+    if (this._previewTimer != null) clearTimeout(this._previewTimer);
+    this._previewTimer = setTimeout(() => {
+      this._previewTimer = null;
+      this._clearGesturePreview();
+    }, SpatialLightColorCard.PREVIEW_HOLD_MS);
+  }
+
+  /** Called from `set hass`: a previewed light that Home Assistant has now reported shows the report. */
+  _settleGesturePreview(prev, next) {
+    const preview = this._gesturePreview;
+    if (!preview || !preview.committed) return;
+    for (const id of [...preview.states.keys()]) {
+      if (prev.states[id] !== next.states[id]) preview.states.delete(id);
+    }
+    if (preview.states.size === 0) {
+      if (this._previewTimer != null) { clearTimeout(this._previewTimer); this._previewTimer = null; }
+      this._gesturePreview = null;
+    }
+  }
+
+  /** Abandon the preview (gesture cancelled, or its hold ran out) and redraw the reported state. */
+  _clearGesturePreview() {
+    if (this._previewTimer != null) { clearTimeout(this._previewTimer); this._previewTimer = null; }
+    const preview = this._gesturePreview;
+    if (!preview) return;
+    this._gesturePreview = null;
+    this._schedulePreviewPaint(preview.states.keys());
+  }
+
+  _schedulePreviewPaint(ids) {
+    this._previewDirty ||= new Set();
+    for (const id of ids) this._previewDirty.add(id);
+    if (this._previewRaf != null || typeof requestAnimationFrame !== 'function') return;
+    this._previewRaf = requestAnimationFrame(() => {
+      this._previewRaf = null;
+      const dirty = this._previewDirty;
+      this._previewDirty = null;
+      if (this.isConnected && this.shadowRoot && dirty && dirty.size) this.updateLights(true, dirty);
+    });
   }
 
   /** ---------- Large color wheel (long-press) ---------- */
@@ -9202,7 +9529,7 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _drawLargeColorWheel(canvas) {
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
 
     const rect = canvas.getBoundingClientRect();
@@ -9275,7 +9602,7 @@ class SpatialLightColorCard extends HTMLElement {
     const x = (e.clientX - rect.left) * (canvas.width / rect.width);
     const y = (e.clientY - rect.top) * (canvas.height / rect.height);
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     // Clamp to canvas bounds — Firefox throws IndexSizeError when sx === width.
     const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(x)));
@@ -9397,11 +9724,12 @@ class SpatialLightColorCard extends HTMLElement {
       const color = this._getLargeWheelColorAtEvent(e);
       this._largeWheelGesture = { pointerId: e.pointerId, pendingColor: color };
 
-      // Only update swatch preview — don't send to lights yet
+      // Swatch and plan preview only — nothing is sent to the lights yet
       if (color && swatch) {
         swatch.style.background = `rgb(${color[0]},${color[1]},${color[2]})`;
         swatch.style.borderColor = `rgba(255,255,255,0.5)`;
       }
+      if (color) this._previewGesture('color', color);
       this._updateMagnifier(e);
     });
 
@@ -9412,8 +9740,9 @@ class SpatialLightColorCard extends HTMLElement {
       const color = this._getLargeWheelColorAtEvent(e);
       if (color) {
         this._largeWheelGesture.pendingColor = color;
-        // Only update swatch preview — don't send to lights during drag
+        // Swatch and plan preview only — nothing is sent during the drag
         if (swatch) swatch.style.background = `rgb(${color[0]},${color[1]},${color[2]})`;
+        this._previewGesture('color', color);
       }
       this._updateMagnifier(e);
     });
@@ -9424,12 +9753,14 @@ class SpatialLightColorCard extends HTMLElement {
       // Apply the final selected color to lights only if pointer ended inside the wheel
       const gesture = this._largeWheelGesture;
       this._largeWheelGesture = null;
-      if (gesture && gesture.pendingColor) {
-        const color = this._getLargeWheelColorAtEvent(e);
-        if (color) {
-          this._applyColorWheelSelection(color);
-          if (swatch) swatch.style.background = `rgb(${color[0]},${color[1]},${color[2]})`;
-        }
+      const color = gesture && gesture.pendingColor ? this._getLargeWheelColorAtEvent(e) : null;
+      if (color) {
+        this._previewGesture('color', color);
+        this._applyColorWheelSelection(color);
+        this._commitGesturePreview();
+        if (swatch) swatch.style.background = `rgb(${color[0]},${color[1]},${color[2]})`;
+      } else {
+        this._clearGesturePreview();
       }
 
       // Hide magnifier
@@ -9440,6 +9771,7 @@ class SpatialLightColorCard extends HTMLElement {
     canvas.addEventListener('pointercancel', (e) => {
       e.target.releasePointerCapture?.(e.pointerId);
       this._largeWheelGesture = null;
+      this._clearGesturePreview();
 
       const mag = this._els.colorWheelMagnifier;
       if (mag) mag.classList.remove('visible');
@@ -9559,6 +9891,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._els.brightnessValue) this._els.brightnessValue.textContent = `${Math.round((val / 255) * 100)}%`;
     this._updateSliderVisual(this._els.brightnessSlider);
     this._pendingBrightness = val;
+    this._previewGesture('brightness', val);
   }
 
   _relativeBrightnessTargets(controlled) {
@@ -9659,6 +9992,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._els.temperatureValue) this._els.temperatureValue.textContent = `${k}K`;
     this._updateSliderVisual(this._els.temperatureSlider);
     this._pendingTemperature = k;
+    this._previewGesture('temperature', k);
   }
   _handleTemperatureChange() {
     if (this._pendingTemperature == null) return;
@@ -9707,7 +10041,7 @@ class SpatialLightColorCard extends HTMLElement {
   drawColorWheel(force = false) {
     const canvas = this._els.colorWheel;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
 
     // If the canvas isn't laid out yet (e.g. controls just toggled visible,
@@ -10544,6 +10878,7 @@ class SpatialLightColorCard extends HTMLElement {
         if(job.surface.isConnected&&this.isConnected){
           try{
             const {surface}=job,{cols,rows,pixels}=result;
+            if(surface.width===cols&&surface.height===rows)this._crossfadeSharedField(surface);
             if(surface.width!==cols)surface.width=cols;
             if(surface.height!==rows)surface.height=rows;
             surface.getContext('2d').putImageData(new ImageData(pixels,cols,rows),0,0);
@@ -10748,6 +11083,44 @@ class SpatialLightColorCard extends HTMLElement {
     this._sharedFieldLastKey=null;this._sharedFieldSurface=null;this._sharedFieldActiveBackend=null;
   }
 
+  /**
+   * Called just before a new frame is painted on the light field: the frame
+   * being shown is kept on a second canvas and dissolved into the new one, so
+   * a scene, a preset or a door changes the light instead of snapping it.
+   * A drag (wheel, slider) is not faded: there the field must follow the
+   * pointer. Restarting mid-fade starts from what is visible at that moment.
+   */
+  _crossfadeSharedField(surface) {
+    const FADE_MS=240;
+    if(this._config.shared_field_crossfade===false||this._sharedGestureActive()||(this._gesturePreview&&!this._gesturePreview.committed))return;
+    if(typeof surface.animate!=='function'||!surface.width||!surface.height)return;
+    if(typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    let ghost=surface._ghost;
+    if(!ghost||!ghost.isConnected){
+      ghost=document.createElement('canvas');
+      // Same class as the field, so custom CSS for it (blur, blend mode) applies to both.
+      ghost.className='shared-light-field shared-light-ghost';ghost.setAttribute('aria-hidden','true');
+      surface.after(ghost);surface._ghost=ghost;
+    }
+    // What is visible now: the field at its opacity under the previous ghost at its own.
+    const fading=!!surface._fade&&surface._fade.playState==='running';
+    const fieldOpacity=fading?Number(getComputedStyle(surface).opacity):1,ghostOpacity=fading?Number(getComputedStyle(ghost).opacity):0;
+    const scratch=this._sharedFieldScratch||(this._sharedFieldScratch=document.createElement('canvas'));
+    scratch.width=surface.width;scratch.height=surface.height;
+    const ctx=scratch.getContext('2d');
+    ctx.globalAlpha=fieldOpacity;ctx.drawImage(surface,0,0);
+    if(ghostOpacity>0&&ghost.width===surface.width&&ghost.height===surface.height){ctx.globalAlpha=ghostOpacity;ctx.drawImage(ghost,0,0);}
+    ghost.width=surface.width;ghost.height=surface.height;
+    ghost.getContext('2d').drawImage(scratch,0,0);
+    surface._fade?.cancel();ghost._fade?.cancel();
+    const timing={duration:FADE_MS,easing:'ease-in-out',fill:'both'};
+    ghost.hidden=false;
+    ghost._fade=ghost.animate([{opacity:1},{opacity:0}],timing);
+    surface._fade=surface.animate([{opacity:0},{opacity:1}],timing);
+    const fade=surface._fade;
+    fade.finished.then(()=>{if(surface._fade===fade){ghost.hidden=true;surface._fade.cancel();ghost._fade.cancel();surface._fade=null;}},()=>{});
+  }
+
   _drawSharedLightField() {
     if(this._config.glow_renderer!=='shared')return;
     const surface=this.shadowRoot?.querySelector('.shared-light-field'),canvas=this._els.canvas;
@@ -10759,7 +11132,7 @@ class SpatialLightColorCard extends HTMLElement {
     const sources=[];
     for(const id of this._config.entities){
       if(!id.startsWith('light.'))continue;
-      const st=this._hass?.states?.[id],gc=this._getGlowConfig(id,cw),pos=this._config.positions[id];
+      const st=this._visualState(id),gc=this._getGlowConfig(id,cw),pos=this._config.positions[id];
       if(st?.state!=='on'||!gc.enabled||!pos)continue;
       const ratio=Number.isFinite(st.attributes?.brightness)?Math.max(0,Math.min(1,st.attributes.brightness/255)):1;
       const rgb=this._parseColorToRGB(gc.color)||this._parseColorToRGB(this._resolveEntityColor(id,true,st.attributes))||{r:255,g:169,b:90};
@@ -10785,6 +11158,7 @@ class SpatialLightColorCard extends HTMLElement {
     const ctx=surface.getContext('2d');
     if(!ctx)return;
     const fresh=this._sharedFieldActiveBackend!=='cpu'||this._sharedFieldSurface!==surface||surface.width!==cols||surface.height!==rows;
+    if(!fresh)this._crossfadeSharedField(surface);
     if(surface.width!==cols)surface.width=cols;
     if(surface.height!==rows)surface.height=rows;
     const result=this._composeSharedFrame(frame,this._sharedFieldBuffers);
@@ -10818,7 +11192,7 @@ class SpatialLightColorCard extends HTMLElement {
     lights.forEach(lightEl => {
       const id = lightEl.dataset.entity;
       if(shared&&id.startsWith('light.'))return;
-      const st = this._hass?.states[id];
+      const st = this._visualState(id);
       if (!st) return;
       // Only update if this entity actually has glow enabled
       const gc = this._getGlowConfig(id);
@@ -10828,16 +11202,25 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** ---------- Light updates ---------- */
-  updateLights(stateOnly=false) {
-    this._cancelHassVisualUpdate();
+  /**
+   * `only` (a Set of entity ids) repaints just those lights and the glow:
+   * the per-frame path of a gesture preview. It leaves a queued full update
+   * in place and skips the controls, presets and labels.
+   */
+  updateLights(stateOnly=false, only=null) {
+    if (!only) this._cancelHassVisualUpdate();
     const display = this._displaySelection();
     if (!this._hass) return;
-    this._syncDynamicDoors();
+    if (!only) this._syncDynamicDoors();
     const lights = this.shadowRoot.querySelectorAll('.light');
     lights.forEach(light => {
       const id = light.dataset.entity;
-      const st = this._hass.states[id];
-      if (!st) return;
+      if (only && !only.has(id)) return;
+      // Colour and on/off follow the gesture preview when there is one;
+      // availability and the accessible name stay with the reported state.
+      const reported = this._hass.states[id];
+      const st = this._visualState(id);
+      if (!st || !reported) return;
 
       const [domain] = id.split('.');
       const isOn = st.state === 'on';
@@ -10919,11 +11302,11 @@ class SpatialLightColorCard extends HTMLElement {
       // H10: keep the unavailable class + badge in sync without a full
       // re-render. The badge is added/removed lazily — most lights stay
       // available, so we avoid touching DOM when nothing changes.
-      const isUnavailable = st.state === 'unavailable' || st.state === 'unknown';
+      const isUnavailable = reported.state === 'unavailable' || reported.state === 'unknown';
       const wasUnavailable = light.classList.contains('unavailable');
       // Keep the accessible name's power/brightness state current (compare
       // first — most updates change nothing and skip the attribute write).
-      const ariaLabel = this._buildLightAriaLabel(id, st);
+      const ariaLabel = this._buildLightAriaLabel(id, reported);
       if (light.getAttribute('aria-label') !== ariaLabel) {
         light.setAttribute('aria-label', ariaLabel);
       }
@@ -10958,6 +11341,8 @@ class SpatialLightColorCard extends HTMLElement {
       }
     });
 
+    if (only) { this._updateAllGlows(); return; }
+
     // Toggle has-selection class on canvas for unselected dimming
     if (this._els.canvas) {
       this._els.canvas.classList.toggle('has-selection', this._selectedLights.size > 0);
@@ -10973,7 +11358,9 @@ class SpatialLightColorCard extends HTMLElement {
     this._syncFloatingControls();
     // Show/hide below controls if used
     if (this._els.controlsBelow) {
-      this._els.controlsBelow.classList.toggle('visible', shouldShowControls);
+      const scenesOnly = this._scenesOnly();
+      this._els.controlsBelow.classList.toggle('visible', !!shouldShowControls || scenesOnly);
+      this._els.controlsBelow.classList.toggle('scenes-only', scenesOnly);
     }
     if ((this._config.always_show_controls || this._selectedLights.size > 0 || this._config.default_entity) && this._els.colorWheel) {
       this._requestColorWheelDraw();
@@ -11101,6 +11488,7 @@ class SpatialLightColorCard extends HTMLElement {
     if(this._config.shared_field_resolution!==192)yamlLines.push('shared_field_resolution: '+this._config.shared_field_resolution);
     if(this._config.shared_field_backend!=='cpu')yamlLines.push('shared_field_backend: '+this._config.shared_field_backend);
     if(!this._config.shared_field_adaptive)yamlLines.push('shared_field_adaptive: false');
+    if(!this._config.shared_field_crossfade)yamlLines.push('shared_field_crossfade: false');
     if (this._config.glow_walls?.length) yamlLines.push('glow_walls: '+JSON.stringify(this._config.glow_walls));
     if (Object.keys(this._config.glow_overrides||{}).length) yamlLines.push('glow_overrides: '+JSON.stringify(this._config.glow_overrides));
     if (this._config.glow) yamlLines.push('glow: '+JSON.stringify(this._config.glow));
@@ -11130,6 +11518,7 @@ class SpatialLightColorCard extends HTMLElement {
     if(this._config.show_multi_select)yamlLines.push('show_multi_select: true');
     if(this._config.auto_room_detection)yamlLines.push('auto_room_detection: true');
     if(this._config.floating_controls_auto_place)yamlLines.push('floating_controls_auto_place: true');
+    if(!this._config.floating_controls_compact)yamlLines.push('floating_controls_compact: false');
     if(this._config.relative_brightness)yamlLines.push('relative_brightness: true');
     if(!this._config.show_save_scene)yamlLines.push('show_save_scene: false');
     if(this._config.script_buttons.length)yamlLines.push('script_buttons: '+JSON.stringify(this._config.script_buttons));
@@ -11207,6 +11596,8 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.show_live_colors) yamlLines.push(`show_live_colors: true`);
     if (this._config.group_presets.length) yamlLines.push('group_presets: ' + JSON.stringify(this._config.group_presets));
     if (this._config.show_matching_scenes) yamlLines.push('show_matching_scenes: true');
+    if (this._config.always_show_scenes) yamlLines.push('always_show_scenes: true');
+    if (this._config.scene_label !== 'Spatial Lights') yamlLines.push('scene_label: ' + (this._config.scene_label ? JSON.stringify(this._config.scene_label) : 'false'));
     if (!this._config.shuffle_colors) yamlLines.push('shuffle_colors: false');
     if (Object.keys(this._config.scene_members).length) yamlLines.push('scene_members: ' + JSON.stringify(this._config.scene_members));
     if (Object.keys(this._config.scene_previews||{}).length) yamlLines.push('scene_previews: ' + JSON.stringify(this._config.scene_previews));
@@ -13103,6 +13494,10 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Show matching scenes</div><div class="sublabel">Find scenes for the selected lights, including contained scenes</div></div>
               <ha-switch id="cfgMatchingScenes"></ha-switch>
             </div>
+            <div class="option-row">
+              <div><div class="label">Show scenes when nothing is selected</div><div class="sublabel">List every scene that involves this card’s lights; selecting lights narrows the list to the scenes for them</div></div>
+              <ha-switch id="cfgAlwaysScenes"></ha-switch>
+            </div>
             <div class="option-row"><div><div class="label">Save scenes from selection</div><div class="sublabel">Show “Save scene” when lights are selected. Creates a persistent scene containing their current states. Requires Home Assistant scene editing permission.</div></div><ha-switch id="cfgSaveScene"></ha-switch></div>
             <div class="input-row"><button type="button" class="add-ce-btn" id="editScenePreviews">Custom scene previews (${Object.keys(config.scene_previews||{}).length})</button><div class="sublabel">Set color swatches for Hue or other scenes whose palette is not exposed by Home Assistant.</div></div>
             <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="scene_members">Custom scene membership (${Object.keys(config.scene_members||{}).length})</button><div class="sublabel">For scenes whose integration does not expose their member lights.</div></div>
@@ -13241,6 +13636,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
             </div>
             <div class="option-row"><div><div class="label">Draggable floating controls</div><div class="sublabel">Move the floating panel with its handle</div></div><ha-switch id="cfgFloatingDraggable"></ha-switch></div>
             <div class="option-row"><div><div class="label">Automatically place floating controls</div><div class="sublabel">Avoid covering lights, prioritizing selected fixtures</div></div><ha-switch id="cfgFloatingAutoPlace"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Compact floating controls</div><div class="sublabel">A smaller panel that covers less of the plan</div></div><ha-switch id="cfgFloatingCompact"></ha-switch></div>
             <div class="option-row"><div><div class="label">Hide floating controls while selecting</div><div class="sublabel">Show the panel only after the pointer gesture finishes</div></div><ha-switch id="cfgFloatingHideSelection"></ha-switch></div>
             <div class="input-row">
               <label for="cfgMobileControlsLayout">Mobile controls layout</label>
@@ -13268,6 +13664,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
             <div class="input-row"><label for="cfgSharedBackend">Shared illumination backend</label><select id="cfgSharedBackend"><option value="cpu">CPU (default)</option><option value="auto">Automatic (worker for larger plans)</option><option value="worker">Web Worker (experimental)</option><option value="webgl">WebGL (experimental)</option></select></div>
             <div class="input-row"><label for="cfgSharedResolution">Shared raster resolution</label><input id="cfgSharedResolution" type="number" min="96" max="640" step="16"></div>
             <div class="option-row"><div><div class="label">Adaptive shared resolution</div><div class="sublabel">Reduce raster resolution while adjusting lights, restore full detail afterwards.</div></div><ha-switch id="cfgSharedAdaptive"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Cross-fade light changes</div><div class="sublabel">Dissolve the light field from one state to the next when a scene, preset or door changes it.</div></div><ha-switch id="cfgSharedCrossfade"></ha-switch></div>
             <div class="option-row"><div><div class="label">Dynamic doors</div><div class="sublabel">Update door drawing and light shadows from bound contacts or covers</div></div><ha-switch id="cfgDynamicDoors"></ha-switch></div>
             <div id="glowSettingsGroup" style="display:flex;flex-direction:column;gap:12px;">
               <div class="two-col">
@@ -13628,6 +14025,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgRoomTap: c.tap_room_to_select === true,
       cfgAutoRooms:c.auto_room_detection===true,
       cfgFloatingAutoPlace:c.floating_controls_auto_place===true,
+      cfgFloatingCompact:c.floating_controls_compact!==false,
+      cfgAlwaysScenes:c.always_show_scenes===true,
       cfgBgAutoAspect: c.background_image?.auto_aspect===true,
       cfgMultiSelect:c.show_multi_select===true,
       cfgRelativeBrightness:c.relative_brightness===true,
@@ -13636,6 +14035,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgGlowEnabled: !!(g.enabled),
       cfgDynamicDoors: c.dynamic_doors===true,
       cfgSharedAdaptive: c.shared_field_adaptive!==false,
+      cfgSharedCrossfade: c.shared_field_crossfade!==false,
       cfgGlowScaleBrightness: g.scale_with_brightness !== false,
     };
     const setChecked = () => {
@@ -13906,6 +14306,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
       return {x:w.wall.x1+(w.wall.x2-w.wall.x1)*t,y:w.wall.y1+(w.wall.y2-w.wall.y1)*t,length:l,angle:w.angle};
     };
     const placementLights=()=>draft.lights.filter(l=>l.id.startsWith('light.'));
+    // Lights on the drawing carry the name people know them by, not the entity id.
+    const lightLabel=id=>{const name=String(this._hass?.states?.[id]?.attributes?.friendly_name||id.split('.')[1]);return name.length>24?name.slice(0,23)+'…':name;};
     const renderPlacement=()=>{
       const panel=q('.geometry-placement');panel.hidden=mode!=='place';if(panel.hidden)return;
       const all=placementLights(),pending=C.geometryPlacementQueue(draft);
@@ -13944,7 +14346,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       p.texts.forEach((v,i)=>{html+='<circle cx="'+v.x+'" cy="'+v.y+'" r="14" fill="'+(active('texts',i)?'#03a9f4':'transparent')+'"'+data('texts',i)+'/>';});
       draft.lights.forEach((v,i)=>{
         if(mode==='place'&&v.placementPending)return;
-        html+='<g'+data('light',i)+(v.placementPending?' opacity=".45"':'')+'><circle cx="'+v.x+'" cy="'+v.y+'" r="15" fill="'+(active('light',i)?'#03a9f4':'#f7dca7')+'" stroke="#5b5361" stroke-width="2"/><text x="'+v.x+'" y="'+(v.y+29)+'" font-size="13" fill="currentColor" stroke="var(--card-background-color,#fff)" stroke-width="3" paint-order="stroke" text-anchor="middle" pointer-events="none">'+esc(v.id.split('.')[1])+'</text></g>';
+        html+='<g'+data('light',i)+(v.placementPending?' opacity=".45"':'')+'><circle cx="'+v.x+'" cy="'+v.y+'" r="15" fill="'+(active('light',i)?'#03a9f4':'#f7dca7')+'" stroke="#5b5361" stroke-width="2"/><text x="'+v.x+'" y="'+(v.y+29)+'" font-size="13" fill="currentColor" stroke="var(--card-background-color,#fff)" stroke-width="3" paint-order="stroke" text-anchor="middle" pointer-events="none">'+esc(lightLabel(v.id))+'</text></g>';
       });
       const obj=object();
       if(obj&&selected.kind==='walls'){
@@ -14012,7 +14414,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
           '<label>Door contact / cover<input type="text" list="geDoorEntities" data-ge-field="entity" value="'+esc(obj.entity)+'" placeholder="binary_sensor.door"></label><datalist id="geDoorEntities">'+entityList.filter(id=>/^(binary_sensor|cover)\./.test(id)).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist>'+
           ['invert','flipH','flipV'].map(key=>'<label><input type="checkbox" data-ge-field="'+key+'" '+(obj[key]?'checked':'')+'> '+({invert:'Invert sensor',flipH:'Mirror hinge',flipV:'Mirror swing'}[key])+'</label>').join('');
         if(k==='furniture')html+=select('type','Symbol',obj.type,[...new Set([obj.type,...Object.keys(C.EASY_FLOORPLAN_SYMBOLS),...Object.keys(draft.plan.symbols||{})])].sort())+input('w','Width',obj.w)+input('h','Depth',obj.h)+input('angle','Angle',obj.angle)+input('color','Colour',obj.color||'','text')+select('hand','Mirror',obj.hand||'right',['right','left']);
-        if(k==='light')html+='<span>'+esc(obj.id)+'</span>'+input('x','X',obj.x)+input('y','Y',obj.y);
+        if(k==='light')html+='<span>'+esc(this._hass?.states?.[obj.id]?.attributes?.friendly_name||obj.id)+'</span><small style="opacity:.7;overflow-wrap:anywhere">'+esc(obj.id)+'</small>'+input('x','X',obj.x)+input('y','Y',obj.y);
         if(k==='texts')html+=input('text','Text',obj.text,'text')+input('size','Size',obj.size)+input('angle','Angle',obj.angle)+input('color','Colour',obj.color||'','text');
       }
       q('#geInspector').innerHTML=html;
@@ -14729,6 +15131,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgRoomTap','tap_room_to_select');
     this._bindSwitch('cfgAutoRooms','auto_room_detection');
     this._bindSwitch('cfgFloatingAutoPlace','floating_controls_auto_place');
+    this._bindSwitch('cfgFloatingCompact','floating_controls_compact');
+    this._bindSwitch('cfgAlwaysScenes','always_show_scenes');
     root.getElementById('cfgBgAutoAspect')?.addEventListener('change',e=>{
       const old=this._config.background_image;
       this._config.background_image=typeof old==='string'?{url:old}:{...(old||{})};
@@ -14755,6 +15159,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     });
     this._bindSwitch('cfgDynamicDoors','dynamic_doors');
     this._bindSwitch('cfgSharedAdaptive','shared_field_adaptive');
+    this._bindSwitch('cfgSharedCrossfade','shared_field_crossfade');
     root.getElementById('cfgSharedBackend')?.addEventListener('change',e=>{
       if(e.target.value==='cpu')delete this._config.shared_field_backend;else this._config.shared_field_backend=e.target.value;
       this._fireConfigChanged();

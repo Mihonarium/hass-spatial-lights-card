@@ -232,3 +232,65 @@ test('palette assignment balances colors and retains fixture-specific brightness
   const counts={};for(const p of plan){const k=p.data.rgb_color.join(',');counts[k]=(counts[k]||0)+1;assert.equal(p.data.brightness,slots.find(s=>s.id===p.id).brightness);}
   assert.equal(Object.keys(counts).length,3);assert.equal(Math.max(...Object.values(counts))-Math.min(...Object.values(counts)),1);
 });
+
+test('Multi-select button takes the first corner that covers nothing, else shrinks to its icon in the least crowded corner',()=>{
+  const full={w:100,h:36},icon={w:36,h:36};
+  // Nothing in the way: top right, full size.
+  assert.deepEqual(Card.chooseToggleCorner(400,300,full,icon,[]),{corner:'top-right',iconOnly:false});
+  // A light under the top-right corner: the next free corner keeps the label.
+  assert.deepEqual(Card.chooseToggleCorner(400,300,full,icon,[{x:330,y:10,w:30,h:30}]),{corner:'top-left',iconOnly:false});
+  // Every corner taken at full size: icon only, where the icon itself covers the fewest lights.
+  const crowded=[{x:300,y:10,w:30,h:30},{x:60,y:10,w:30,h:30},{x:300,y:260,w:30,h:30},{x:20,y:262,w:30,h:30},{x:70,y:262,w:30,h:30}];
+  assert.deepEqual(Card.chooseToggleCorner(400,300,full,icon,crowded),{corner:'top-right',iconOnly:true});
+});
+
+test('gesture preview is drawn instead of sent, survives until Home Assistant reports, and never leaks into service state',()=>{
+  const card=Object.create(Card.prototype);
+  const st=(rgb,brightness)=>({state:'on',attributes:{rgb_color:rgb,brightness,supported_color_modes:['rgb','color_temp']}});
+  card._hass={states:{'light.a':st([255,0,0],200),'light.b':st([0,255,0],100)}};
+  card._config={relative_brightness:false,entities:['light.a','light.b']};
+  card._selectedLights=new Set(['light.a']);
+  card._getControlledEntities=()=>['light.a'];card._expandUndoTargets=ids=>ids;
+  const painted=[];card._schedulePreviewPaint=ids=>painted.push([...ids]);
+  card._previewGesture('color',[10,20,30]);
+  assert.deepEqual(card._visualState('light.a').attributes.rgb_color,[10,20,30]);
+  assert.deepEqual(card._hass.states['light.a'].attributes.rgb_color,[255,0,0],'the reported state is untouched');
+  assert.equal(card._visualState('light.b'),card._hass.states['light.b'],'lights outside the gesture show the report');
+  card._previewGesture('brightness',0);
+  assert.equal(card._visualState('light.a').state,'off');
+  assert.deepEqual(card._visualState('light.a').attributes.rgb_color,[10,20,30],'a second gesture builds on the first');
+  card._previewGesture('temperature',3000);
+  assert.equal(card._visualState('light.a').state,'on');
+  assert.equal(card._visualState('light.a').attributes.color_temp_kelvin,3000);
+  // Not committed: a report must not end a drag in progress.
+  const next={states:{...card._hass.states,'light.a':st([1,2,3],50)}};
+  card._settleGesturePreview(card._hass,next);
+  assert.ok(card._gesturePreview);
+  const realSetTimeout=globalThis.setTimeout;let held=null;
+  globalThis.setTimeout=(fn,ms)=>{held=ms;return 1;};
+  try{card._commitGesturePreview();}finally{globalThis.setTimeout=realSetTimeout;}
+  assert.equal(held,Card.PREVIEW_HOLD_MS);
+  card._settleGesturePreview(card._hass,next);
+  assert.equal(card._gesturePreview,null,'the first report after release ends the preview');
+  assert.ok(painted.length>=3);
+});
+
+test('scenes: a deleted member does not hide a scene, and always_show_scenes lists the card’s scenes with nothing selected',()=>{
+  const card=Object.create(Card.prototype);
+  const light=()=>({state:'on',attributes:{supported_color_modes:['rgb']}});
+  const scene=(name,ids)=>({state:'2026-01-01T00:00:00+00:00',attributes:{friendly_name:name,entity_id:ids,id:name}});
+  card._hass={states:{'light.a':light(),'light.b':light(),'light.elsewhere':light(),'switch.tv':{state:'on',attributes:{}},
+    'scene.zebra':scene('Zebra',['light.a','light.b']),'scene.alpha':scene('Alpha',['light.a','light.removed']),
+    'scene.mixed':scene('Mixed',['light.b','switch.tv']),'scene.other':scene('Other',['light.elsewhere'])},entities:{}};
+  card._config={show_matching_scenes:true,always_show_scenes:true,scene_members:{},entities:['light.a','light.b'],default_entity:null};
+  card._selectedLights=new Set();card._zigbeeGroups=new Map();
+  card._getControlledEntities=()=>[...card._selectedLights];
+  // Nothing selected: by name; "Other" has no light on this card; "Mixed" is listed although it also switches a TV.
+  assert.deepEqual(card._getMatchingScenes().map(s=>[s.name,s.count]),[['Alpha',1],['Mixed',1],['Zebra',2]]);
+  // A selection narrows the list to scenes that change only selected lights.
+  card._selectedLights=new Set(['light.a','light.b']);
+  assert.deepEqual(card._getMatchingScenes().map(s=>s.name),['Zebra','Alpha']);
+  // Without the option, nothing is listed until lights are selected.
+  card._config={...card._config,always_show_scenes:false};card._selectedLights=new Set();card._sceneCatalog=null;
+  assert.deepEqual(card._getMatchingScenes(),[]);
+});

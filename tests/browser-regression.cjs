@@ -565,3 +565,94 @@ test('custom scene preview editor persists real color-picker swatches without ch
   assert.equal(await page.evaluate(()=>window.calls.length),0);
   assert.deepEqual(errors,[]);
 });
+
+test('colour wheel and sliders send nothing while dragging: the plan previews, release sends one command',async t=>{
+  const {page,errors}=await fixture(t);
+  await mountCard(page,{relative_brightness:false});
+  await light(page,'light.a').click();await selected(page,['light.a']);
+  const dot=()=>page.evaluate(()=>getComputedStyle(window.card.shadowRoot.querySelector('.light[data-entity="light.a"]')).backgroundColor);
+  const reported=await dot();
+  await page.evaluate(()=>{window.calls.length=0;});
+
+  // Wheel: drag across three points.
+  const wheel=await page.locator('#colorWheelMini').boundingBox();
+  const cx=wheel.x+wheel.width/2,cy=wheel.y+wheel.height/2,r=wheel.width*.3;
+  await page.mouse.move(cx+r,cy);await page.mouse.down();
+  const seen=new Set();
+  for(const a of [0.6,1.6,2.6,3.6]){
+    await page.mouse.move(cx+Math.cos(a)*r,cy+Math.sin(a)*r,{steps:4});
+    await page.evaluate(()=>new Promise(requestAnimationFrame));
+    seen.add(await dot());
+    assert.equal(await page.evaluate(()=>window.calls.length),0,'no command while the wheel is being dragged');
+  }
+  assert.ok(seen.size>=3&&!seen.has(reported),'the light on the plan follows the pointer');
+  await page.mouse.up();
+  const calls=await page.evaluate(()=>window.calls.map(c=>[c[0],c[1],Object.keys(c[2]).sort()]));
+  assert.deepEqual(calls,[['light','turn_on',['entity_id','rgb_color']]]);
+  // Until Home Assistant reports, the plan keeps showing what was asked for.
+  const asked=await page.evaluate(()=>window.calls[0][2].rgb_color);
+  await page.evaluate(()=>new Promise(requestAnimationFrame));
+  assert.equal(await dot(),'rgb('+asked.join(', ')+')');
+  assert.equal(await page.evaluate(()=>window.card._gesturePreview.committed),true);
+  await page.evaluate(rgb=>{const c=window.card,st=c._hass.states['light.a'];c.hass={...c._hass,states:{...c._hass.states,'light.a':{...st,attributes:{...st.attributes,rgb_color:rgb}}}};},asked);
+  assert.equal(await page.evaluate(()=>window.card._gesturePreview),null);
+
+  // Brightness slider: same rule.
+  await page.evaluate(()=>{window.calls.length=0;});
+  const slider=await page.locator('#brightnessSlider').boundingBox();
+  await page.mouse.move(slider.x+slider.width*.8,slider.y+slider.height/2);await page.mouse.down();
+  for(const f of [.6,.4,.2])await page.mouse.move(slider.x+slider.width*f,slider.y+slider.height/2,{steps:3});
+  assert.equal(await page.evaluate(()=>window.calls.length),0,'no command while the slider is being dragged');
+  assert.notEqual(await page.evaluate(()=>window.card._visualState('light.a').attributes.brightness),await page.evaluate(()=>window.card._hass.states['light.a'].attributes.brightness),'the plan shows the slider value');
+  await page.mouse.up();
+  assert.equal(await page.evaluate(()=>window.calls.length),1);
+  assert.ok('brightness' in await page.evaluate(()=>window.calls[0][2]));
+
+  // A cancelled drag leaves no preview behind.
+  await page.mouse.move(cx+r,cy);await page.mouse.down();await page.mouse.move(cx,cy+r,{steps:3});
+  await page.evaluate(()=>window.card._cancelActiveInteractions());
+  assert.equal(await page.evaluate(()=>window.card._gesturePreview),null);
+  await page.mouse.up();
+  assert.deepEqual(errors,[]);
+});
+
+test('scenes can be shown with nothing selected, and a scene saved from the card gets the label and a mark',async t=>{
+  const {page,errors}=await fixture(t);
+  await mountCard(page,{always_show_scenes:true,show_multi_select:false});
+  await page.evaluate(()=>{
+    const c=window.card,ws=window.ws=[];
+    const scene=(name,ids,id)=>({entity_id:'scene.'+id,state:'2026-01-01T00:00:00+00:00',attributes:{friendly_name:name,entity_id:ids,id}});
+    c.hass={...c._hass,states:{...c._hass.states,'scene.evening':scene('Evening',['light.a','light.b'],'evening'),'scene.gone':scene('With a removed light',['light.c','light.removed'],'gone')},
+      callWS:async msg=>{ws.push(msg);if(msg.type==='config/label_registry/create')return {label_id:'spatial_lights',name:msg.name};return [];}};
+  });
+  // Nothing selected and no default entity: the strip stands alone, wheel and sliders stay hidden.
+  const tiles=page.locator('.scene-tile');
+  await tiles.first().waitFor();
+  assert.deepEqual(await tiles.locator('.scene-tile-name').allTextContents(),['Evening','With a removed light']);
+  assert.equal(await page.locator('#controlsBelow').evaluate(el=>el.classList.contains('scenes-only')&&getComputedStyle(el).display!=='none'),true);
+  assert.equal(await page.locator('#colorWheelMini').isVisible(),false);
+  // Pointing at a tile shows its lights on the plan.
+  await tiles.first().hover();
+  assert.deepEqual(await page.evaluate(()=>[...window.card.shadowRoot.querySelectorAll('.light.preset-highlight')].map(l=>l.dataset.entity).sort()),['light.a','light.b']);
+  await tiles.first().click();
+  await page.waitForFunction(()=>window.calls.some(c=>c[0]==='scene'&&c[2].entity_id==='scene.evening'));
+
+  // Save a scene for a selection; when its entity appears, it is labelled.
+  await light(page,'light.a').click();await selected(page,['light.a']);
+  assert.equal(await page.locator('#controlsBelow').evaluate(el=>el.classList.contains('scenes-only')),false);
+  await page.locator('[data-save-light-scene]').click();
+  await page.locator('#sceneName').fill('Reading');
+  await page.locator('[data-scene-confirm]').click();
+  await page.waitForFunction(()=>window.apiCalls.some(c=>c[0]==='POST'));
+  const configId=await page.evaluate(()=>window.apiCalls.find(c=>c[0]==='POST')[2].id);
+  await page.evaluate(id=>{const c=window.card;c.hass={...c._hass,states:{...c._hass.states,'scene.reading':{entity_id:'scene.reading',state:'2026-01-01T00:00:00+00:00',attributes:{friendly_name:'Reading',entity_id:['light.a'],id}}}};},configId);
+  await page.waitForFunction(()=>window.ws.some(m=>m.type==='config/entity_registry/update'));
+  assert.deepEqual(await page.evaluate(()=>window.ws.filter(m=>m.type!=='config/label_registry/list').map(m=>[m.type,m.name||m.entity_id,m.labels||null])),
+    [['config/label_registry/create','Spatial Lights',null],['config/entity_registry/update','scene.reading',['spatial_lights']]]);
+  await page.evaluate(()=>{const c=window.card;c.hass={...c._hass,entities:{'scene.reading':{entity_id:'scene.reading',labels:['spatial_lights']}}};});
+  const saved=page.locator('[data-matching-scene="scene.reading"]');
+  await saved.locator('.scene-saved-mark').waitFor();
+  assert.match(await saved.locator('.scene-tile-detail').textContent(),/from this card/);
+  assert.equal(await page.locator('[data-matching-scene="scene.evening"] .scene-saved-mark').count(),0);
+  assert.deepEqual(errors,[]);
+});

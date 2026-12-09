@@ -949,6 +949,8 @@ class SpatialLightColorCard extends HTMLElement {
       show_save_scene: config.show_save_scene === true,
       script_buttons: this._normalizeSelectionScripts(config.script_buttons),
       tap_room_to_select: config.tap_room_to_select === true,
+      auto_room_detection: config.auto_room_detection === true,
+      floating_controls_auto_place: config.floating_controls_auto_place === true,
       selection_zones: SpatialLightColorCard.normalizeSelectionZones(config.selection_zones),
       group_selection_exclusions: Array.isArray(config.group_selection_exclusions) ? config.group_selection_exclusions.filter(id => typeof id === 'string') : [],
       // 'auto' (default): follow the dashboard's Home Assistant theme —
@@ -4469,7 +4471,7 @@ class SpatialLightColorCard extends HTMLElement {
       .controls-floating.visible { opacity: 1; pointer-events: auto; }
       .controls-floating.selection-in-progress { visibility:hidden; opacity:0; pointer-events:none; transition:none; }
       .controls-floating.draggable { padding-top:26px; max-width:100%; max-height:100%; overflow:auto; }
-      .controls-floating.draggable.floating-moved { right:auto; bottom:auto; transform:none; }
+      .controls-floating.floating-moved { right:auto; bottom:auto; transform:none; max-width:100%; max-height:100%; overflow:auto; }
       .floating-drag-handle { position:absolute; top:0; left:50%; transform:translateX(-50%); width:64px; height:24px; display:flex; align-items:center; justify-content:center; color:var(--text-secondary); background:transparent; border:0; cursor:grab; touch-action:none; padding:0; }
       .floating-drag-handle:active { cursor:grabbing; }
       .floating-drag-handle:focus-visible { outline:2px solid var(--accent-primary); border-radius:6px; }
@@ -5351,16 +5353,63 @@ class SpatialLightColorCard extends HTMLElement {
     if(wanted&&!selecting)this._positionFloatingControls();
   }
 
+
+  static chooseFloatingPosition(cw,ch,pw,ph,points,prior=null) {
+    const maxX=Math.max(0,cw-pw),maxY=Math.max(0,ch-ph),margin=8;
+    const clamp=(v,max)=>Math.max(0,Math.min(max,v));
+    const selected=points.filter(p=>p.selected);
+    const center=selected.length?{x:selected.reduce((a,p)=>a+p.x,0)/selected.length,y:selected.reduce((a,p)=>a+p.y,0)/selected.length}:{x:cw/2,y:ch/2};
+    const xs=new Set([0,maxX,clamp(margin,maxX),clamp(maxX-margin,maxX),maxX/2,clamp(center.x-pw/2,maxX)]);
+    const ys=new Set([0,maxY,clamp(margin,maxY),clamp(maxY-margin,maxY),maxY/2,clamp(center.y-ph/2,maxY)]);
+    for(const p of points){const r=p.r||18;xs.add(clamp(p.x-r-pw-margin,maxX));xs.add(clamp(p.x+r+margin,maxX));ys.add(clamp(p.y-r-ph-margin,maxY));ys.add(clamp(p.y+r+margin,maxY));}
+    // Bound work for installations with hundreds of lights.
+    const sample=set=>{const a=[...set].sort((a,b)=>a-b);return a.length<=24?a:Array.from({length:24},(_,i)=>a[Math.round(i*(a.length-1)/23)]);};
+    let best=null;
+    for(const x of sample(xs))for(const y of sample(ys)){
+      let cover=0;
+      for(const p of points){
+        const r=p.r||18,dx=Math.max(x-p.x,0,p.x-x-pw),dy=Math.max(y-p.y,0,p.y-y-ph);
+        if(dx*dx+dy*dy<r*r)cover+=p.selected?5:1;
+      }
+      const dist=Math.hypot(center.x-Math.max(x,Math.min(x+pw,center.x)),center.y-Math.max(y,Math.min(y+ph,center.y)));
+      const drift=prior?Math.hypot(x-prior.x,y-prior.y):0;
+      const score=cover*1000+dist/Math.max(cw,ch)*25+drift/Math.max(cw,ch)*2+(maxY-y)*.0001;
+      if(!best||score<best.score)best={x,y,score,cover};
+    }
+    return best||{x:0,y:0,score:0,cover:0};
+  }
+
+  _floatingSelectionKey() {
+    return JSON.stringify([...this._selectedLights].sort());
+  }
+
   _positionFloatingControls() {
-    const panel=this._els?.controlsFloating,canvas=this._els?.canvas,anchor=this._floatingControlAnchor;
-    if(!panel||!canvas||!anchor||!this._config.floating_controls_draggable||this._floatingControlDrag||
-      this._activeSliderGesture||this._colorWheelGesture)return;
+    const panel=this._els?.controlsFloating,canvas=this._els?.canvas;
+    if(!panel||!canvas||this._floatingControlDrag||this._floatingPanelPointer!=null||
+      this._floatingSelectionPointer!=null||this._selectionPointerId!=null||this._activeSliderGesture||this._colorWheelGesture||!panel.classList.contains('visible'))return;
     const cw=canvas.clientWidth,ch=canvas.clientHeight;
     if(!cw||!ch)return;
-    panel.classList.add('floating-moved');
-    panel.style.width=Math.max(1,Math.min(anchor.width,cw))+'px';
+    const selectionKey=this._floatingSelectionKey();
+    let anchor=this._floatingControlAnchor;
+    if(this._config.floating_controls_auto_place&&anchor&&anchor.selectionKey!==selectionKey){this._floatingControlAnchor=null;anchor=null;}
+    if(anchor&&this._config.floating_controls_draggable){
+      panel.classList.add('floating-moved');
+      panel.style.width=Math.max(1,Math.min(anchor.width,cw))+'px';
+      const p=SpatialLightColorCard.clampFloatingPosition(anchor.x*cw,anchor.y*ch,cw,ch,panel.offsetWidth,panel.offsetHeight);
+      panel.style.left=p.x+'px';panel.style.top=p.y+'px';return;
+    }
+    if(!this._config.floating_controls_auto_place)return;
     const pw=panel.offsetWidth,ph=panel.offsetHeight;
-    const p=SpatialLightColorCard.clampFloatingPosition(anchor.x*cw,anchor.y*ch,cw,ch,pw,ph);
+    if(!pw||!ph)return;
+    const key=JSON.stringify([selectionKey,cw,ch,pw,ph,this._config.positions]);
+    if(this._autoFloatingKey===key&&panel.classList.contains('floating-moved'))return;
+    const rect=canvas.getBoundingClientRect(),scaleX=cw/Math.max(1,rect.width),scaleY=ch/Math.max(1,rect.height);
+    const points=[...this.shadowRoot.querySelectorAll('.light,.canvas-element,.multi-select-toggle')].map(el=>{
+      const r=el.getBoundingClientRect();return {x:(r.left+r.width/2-rect.left)*scaleX,y:(r.top+r.height/2-rect.top)*scaleY,r:Math.max(r.width*scaleX,r.height*scaleY)/2+6,selected:el.classList.contains('selected')||this._selectedLights.has(el.dataset.entity)};
+    });
+    const p=SpatialLightColorCard.chooseFloatingPosition(cw,ch,pw,ph,points,this._autoFloatingPosition);
+    this._autoFloatingKey=key;this._autoFloatingPosition=p;
+    panel.classList.add('floating-moved');panel.style.width=Math.max(1,Math.min(pw,cw))+'px';
     panel.style.left=p.x+'px';panel.style.top=p.y+'px';
   }
 
@@ -5374,22 +5423,32 @@ class SpatialLightColorCard extends HTMLElement {
     }
     const p=SpatialLightColorCard.clampFloatingPosition(x,y,cw,ch,panel.offsetWidth,panel.offsetHeight);
     panel.style.left=p.x+'px';panel.style.top=p.y+'px';
-    this._floatingControlAnchor={x:p.x/cw,y:p.y/ch,width:panel.offsetWidth};
+    this._floatingControlAnchor={x:p.x/cw,y:p.y/ch,width:panel.offsetWidth,selectionKey:this._floatingSelectionKey()};
   }
 
   _resetFloatingControls() {
-    this._floatingControlAnchor=null;
+    this._floatingControlAnchor=null;this._autoFloatingKey=null;
     const panel=this._els?.controlsFloating;
     if(!panel)return;
     panel.classList.remove('floating-moved');
     for(const k of ['left','top','width'])panel.style.removeProperty(k);
+    this._positionFloatingControls();
   }
 
   _attachFloatingControls() {
     const panel=this._els?.controlsFloating,canvas=this._els?.canvas;
     const handle=panel?.querySelector('.floating-drag-handle');
     this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
-    if(!handle||!canvas)return;
+    if(!panel||!canvas)return;
+    panel.addEventListener('pointerdown',e=>{this._floatingPanelPointer=e.pointerId;},true);
+    const endPanel=e=>{if(this._floatingPanelPointer===e.pointerId)this._floatingPanelPointer=null;};
+    panel.addEventListener('pointerup',endPanel,true);panel.addEventListener('pointercancel',endPanel,true);panel.addEventListener('lostpointercapture',endPanel,true);
+    if(!handle){
+      if(this._config.floating_controls_auto_place&&typeof ResizeObserver!=='undefined'){
+        this._floatingControlObserver=new ResizeObserver(()=>this._positionFloatingControls());this._floatingControlObserver.observe(canvas);this._floatingControlObserver.observe(panel);
+      }
+      return;
+    }
     const origin=()=>{
       const p=panel.getBoundingClientRect(),c=canvas.getBoundingClientRect();
       return {x:p.left-c.left,y:p.top-c.top};
@@ -7066,7 +7125,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _cancelActiveInteractions() {
     this._floatingSelectionPointer=null;
-    this._floatingControlDrag=null;
+    this._floatingControlDrag=null;this._floatingPanelPointer=null;
     this._syncFloatingControls();
     this._dragState = null;
     if (this.shadowRoot) {
@@ -7185,6 +7244,57 @@ class SpatialLightColorCard extends HTMLElement {
     return [...out];
   }
 
+
+  // Flood the plan at bounded resolution. Four-connected cells cannot leak
+  // diagonally across sampled walls. Only enclosed components count as rooms;
+  // imported or manually authored polygons always take priority.
+  static detectRoomCells(walls,width=160,height=160) {
+    const cols=Math.max(20,Math.min(240,Math.round(width))),rows=Math.max(20,Math.min(240,Math.round(height)));
+    const cells=new Int32Array(cols*rows);
+    const at=(x,y)=>y*cols+x;
+    for(const w of walls){
+      const ax=w.x1*(cols-1)/100,ay=w.y1*(rows-1)/100,bx=w.x2*(cols-1)/100,by=w.y2*(rows-1)/100;
+      if(![ax,ay,bx,by].every(Number.isFinite))continue;
+      const steps=Math.max(1,Math.min(1500,Math.ceil(Math.hypot(bx-ax,by-ay)*2)));
+      for(let i=0;i<=steps;i++){
+        const x=Math.round(ax+(bx-ax)*i/steps),y=Math.round(ay+(by-ay)*i/steps);
+        if(x>=0&&x<cols&&y>=0&&y<rows)cells[at(x,y)]=-1;
+      }
+    }
+    const queue=new Int32Array(cells.length);let region=0;const rooms=[];
+    for(let i=0;i<cells.length;i++){
+      if(cells[i]!==0)continue;
+      const id=++region;let start=0,end=1,edge=false,sx=0,sy=0;queue[0]=i;cells[i]=id;
+      while(start<end){
+        const k=queue[start++],x=k%cols,y=Math.floor(k/cols);sx+=x;sy+=y;
+        if(!x||!y||x===cols-1||y===rows-1)edge=true;
+        for(const n of [x>0?k-1:-1,x<cols-1?k+1:-1,y>0?k-cols:-1,y<rows-1?k+cols:-1]){
+          if(n<0||cells[n]!==0)continue;cells[n]=id;queue[end++]=n;
+        }
+      }
+      if(edge||end<9){for(let j=0;j<end;j++)cells[queue[j]]=-2;}
+      else rooms.push({id,count:end,x:sx/end/(cols-1)*100,y:sy/end/(rows-1)*100});
+    }
+    const roomAt=(x,y)=>{
+      if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||x>100||y<0||y>100)return 0;
+      return Math.max(0,cells[at(Math.round(x*(cols-1)/100),Math.round(y*(rows-1)/100))]);
+    };
+    return {cells,cols,rows,rooms,roomAt};
+  }
+
+  _detectedRooms() {
+    if(!this._config.auto_room_detection)return null;
+    const p=this._config.floorplan_geometry;
+    const walls=p?(()=>{const f=SpatialLightColorCard.importedPlanFrame(p);return p.walls.filter(w=>w.kind!=='railing').map(w=>{const a=f.percent(w.x1,w.y1),b=f.percent(w.x2,w.y2);return {x1:a.x,y1:a.y,x2:b.x,y2:b.y};});})():this._config.glow_walls;
+    if(!walls?.length)return null;
+    const rect=this._els.canvas?.getBoundingClientRect();
+    const ratio=rect?.width&&rect?.height?rect.width/rect.height:1;
+    const cols=180,rows=Math.max(40,Math.min(240,Math.round(cols/ratio)));
+    const key=JSON.stringify([walls,cols,rows]);
+    if(this._detectedRoomCache?.key!==key)this._detectedRoomCache={key,value:SpatialLightColorCard.detectRoomCells(walls,cols,rows)};
+    return this._detectedRoomCache.value;
+  }
+
   _roomSelectionZones() {
     const explicit=this._config.selection_zones||[];
     const p=this._config.floorplan_geometry;
@@ -7201,14 +7311,15 @@ class SpatialLightColorCard extends HTMLElement {
     const contains=SpatialLightColorCard.pointInSelectionPolygon;
     const area=p=>Math.abs(p.reduce((sum,a,i)=>{const b=p[(i+1)%p.length];return sum+a.x*b.y-a.y*b.x;},0));
     const zone=this._roomSelectionZones().filter(z=>contains(x,y,z.points)).sort((a,b)=>area(a.points)-area(b.points))[0];
-    if(!zone)return false;
+    const auto=zone?null:this._detectedRooms(),region=auto?.roomAt(x,y);
+    if(!zone&&!region)return false;
     const inside=new Set();
     for(const light of this.shadowRoot.querySelectorAll('.light')){
       const id=light.dataset.entity;
       if(!this._isGroupSelectable(id))continue;
       const r=light.getBoundingClientRect();
       const px=(r.left+r.width/2-rect.left)/rect.width*100,py=(r.top+r.height/2-rect.top)/rect.height*100;
-      if(contains(px,py,zone.points))inside.add(id);
+      if(zone?contains(px,py,zone.points):auto.roomAt(px,py)===region)inside.add(id);
     }
     const current=this._selectedLights;
     const all=inside.size>0&&[...inside].every(id=>current.has(id));
@@ -10106,6 +10217,8 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.canvas_touch_scroll === false) yamlLines.push('canvas_touch_scroll: false');
     if (['lasso','hold_lasso'].includes(this._config.selection_shape)) yamlLines.push('selection_shape: '+this._config.selection_shape);
     if(this._config.show_multi_select)yamlLines.push('show_multi_select: true');
+    if(this._config.auto_room_detection)yamlLines.push('auto_room_detection: true');
+    if(this._config.floating_controls_auto_place)yamlLines.push('floating_controls_auto_place: true');
     if(this._config.relative_brightness)yamlLines.push('relative_brightness: true');
     if(this._config.show_save_scene)yamlLines.push('show_save_scene: true');
     if(this._config.script_buttons.length)yamlLines.push('script_buttons: '+JSON.stringify(this._config.script_buttons));
@@ -10211,7 +10324,8 @@ class SpatialLightColorCard extends HTMLElement {
         yamlLines.push(`background_image: ${bg}`);
       } else {
         yamlLines.push('background_image:');
-        if (bg.url) yamlLines.push(`${indent}url: ${bg.url}`);
+        if (bg.url) yamlLines.push(`${indent}url: ${JSON.stringify(bg.url)}`);
+        if(bg.auto_aspect)yamlLines.push(`${indent}auto_aspect: true`);
         if (bg.size) yamlLines.push(`${indent}size: ${bg.size}`);
         if (bg.position) yamlLines.push(`${indent}position: ${bg.position}`);
         if (bg.repeat) yamlLines.push(`${indent}repeat: ${bg.repeat}`);
@@ -11745,6 +11859,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Tap room to select</div><div class="sublabel">Select lights inside imported areas or YAML selection zones</div></div>
               <ha-switch id="cfgRoomTap"></ha-switch>
             </div>
+            <div class="option-row"><div><div class="label">Detect rooms from walls</div><div class="sublabel">Use enclosed spaces without manually drawing selection polygons</div></div><ha-switch id="cfgAutoRooms"></ha-switch></div>
             <div class="option-row"><div><div class="label">Multi-select button</div><div class="sublabel">Tap individual lights to add or remove them without holding a modifier</div></div><ha-switch id="cfgMultiSelect"></ha-switch></div>
             <div class="option-row"><div><div class="label">Relative brightness</div><div class="sublabel">Preserve relative levels; 100% means the brightest light, not every light</div></div><ha-switch id="cfgRelativeBrightness"></ha-switch></div>
             <div class="option-row"><div><div class="label">Save scenes from selection</div><div class="sublabel">Save the selected lights as a persistent Home Assistant scene</div></div><ha-switch id="cfgSaveScene"></ha-switch></div>
@@ -12119,6 +12234,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <ha-switch id="cfgControlsBelow"></ha-switch>
             </div>
             <div class="option-row"><div><div class="label">Draggable floating controls</div><div class="sublabel">Move the floating panel with its handle</div></div><ha-switch id="cfgFloatingDraggable"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Automatically place floating controls</div><div class="sublabel">Avoid covering lights, prioritizing selected fixtures</div></div><ha-switch id="cfgFloatingAutoPlace"></ha-switch></div>
             <div class="option-row"><div><div class="label">Hide floating controls while selecting</div><div class="sublabel">Show the panel only after the pointer gesture finishes</div></div><ha-switch id="cfgFloatingHideSelection"></ha-switch></div>
             <div class="input-row">
               <label for="cfgMobileControlsLayout">Mobile controls layout</label>
@@ -12460,6 +12576,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgLightTap: c.light_single_tap || false,
       cfgCanvasTouchScroll: c.canvas_touch_scroll !== false,
       cfgRoomTap: c.tap_room_to_select === true,
+      cfgAutoRooms:c.auto_room_detection===true,
+      cfgFloatingAutoPlace:c.floating_controls_auto_place===true,
       cfgBgAutoAspect: c.background_image?.auto_aspect===true,
       cfgMultiSelect:c.show_multi_select===true,
       cfgRelativeBrightness:c.relative_brightness===true,
@@ -12562,7 +12680,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     apply.onclick=async()=>{
       if(!mode||loading)return;
       const ids=[...fields.querySelectorAll('[name=setupLight]:checked')].map(e=>e.value);
-      let next={...this._config,show_matching_scenes:true,show_save_scene:true,show_live_colors:true,selection_shape:'hold_lasso',show_multi_select:true};
+      let next={...this._config,show_matching_scenes:true,show_save_scene:true,show_live_colors:true,selection_shape:'hold_lasso',show_multi_select:true,auto_room_detection:true,floating_controls_auto_place:true};
       delete next.setup_pending;delete next.easy_floorplan_source;delete next.easy_floorplan;delete next.easy_floorplan_floor;delete next.floorplan_geometry;delete next.background_image;delete next.aspect_ratio;
       if(!this._config.setup_pending&&((this._config.entities||[]).length||this._config.floorplan_geometry||this._config.easy_floorplan_source)&&!window.confirm('Replace this card’s existing layout?'))return;
       if(mode==='link'){if(!source)return;next={...next,entities:[],positions:{},easy_floorplan_source:source,tap_room_to_select:true};}
@@ -13207,6 +13325,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgLightTap', 'light_single_tap');
     this._bindSwitch('cfgCanvasTouchScroll', 'canvas_touch_scroll');
     this._bindSwitch('cfgRoomTap','tap_room_to_select');
+    this._bindSwitch('cfgAutoRooms','auto_room_detection');
+    this._bindSwitch('cfgFloatingAutoPlace','floating_controls_auto_place');
     root.getElementById('cfgBgAutoAspect')?.addEventListener('change',e=>{
       const old=this._config.background_image;
       this._config.background_image=typeof old==='string'?{url:old}:{...(old||{})};
@@ -13711,8 +13831,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
         const raw = el.value.trim();
         if (raw === '') { delete this._config.glow[key]; }
         else {
-          const v = parseFloat(raw);
-          if (Number.isFinite(v)) this._config.glow[key] = v;
+          const v=['length','width'].includes(key)?SpatialLightColorCard.normalizeGlowSize(raw,null):parseFloat(raw);
+          if(v!==null&&(typeof v==='string'||Number.isFinite(v)))this._config.glow[key]=v;
         }
         this._fireConfigChanged();
       });

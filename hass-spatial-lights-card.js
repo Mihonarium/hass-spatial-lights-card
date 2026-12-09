@@ -241,7 +241,7 @@ class SpatialLightColorCard extends HTMLElement {
       const p=point(o),length=num(o.length,0,0,100000);
       if(!p || !length || !['door','window','passage','skylight'].includes(o.type)) return [];
       return [{...p,length,angle:num(o.angle,0,-360,360),type:o.type,motion:str(o.motion,'swing'),
-        flipH:o.flipH===true,flipV:o.flipV===true,open:o.type==='passage'||(o.type==='door'&&!o.entity&&o.motion!=='fixed'&&o.motion!=='slide'&&o.motion!=='roll'&&o.invert!==true),
+        flipH:o.flipH===true,flipV:o.flipV===true,invert:o.invert===true,open:o.type==='passage'||(o.type==='door'&&!o.entity&&(!o.motion||o.motion==='swing')&&o.invert!==true),
         entity:typeof o.entity==='string'&&/^[a-z_]+\.[a-z0-9_]+$/.test(o.entity)?o.entity:undefined}];
     });
     const furniture=list(source.furniture).flatMap(f=>{
@@ -254,8 +254,9 @@ class SpatialLightColorCard extends HTMLElement {
     });
     const items=list(source.items).flatMap(i=>{
       const p=point(i);
-      return p&&typeof i.entity==='string'&&/^(light|switch|scene|input_boolean|binary_sensor)\.[a-z0-9_]+$/.test(i.entity)
-        ?[{...p,entity:i.entity,name:str(i.name),size:num(i.size,undefined,12,160),glow:i.glow===true}]:[];
+      return p&&typeof i.entity==='string'&&/^(light|switch|scene|input_boolean|binary_sensor|sensor)\.[a-z0-9_]+$/.test(i.entity)
+        ?[{...p,entity:i.entity,name:str(i.name),size:num(i.size,undefined,12,160),glow:i.glow===true,
+          icon:typeof i.icon==='string'&&/^mdi:[a-z0-9-]+$/.test(i.icon)?i.icon:undefined,showIcon:i.showIcon!==false}]:[];
     });
     return {width,height,rotation,skin:['odnetnin','pastel','tron'].includes(source.skin)?source.skin:'default',
       appearance:source.appearance==='line-art'?'line-art':'normal',image:image(source.image),imageFit:['stretch','cover','contain'].includes(source.imageFit)?source.imageFit:'stretch',
@@ -304,9 +305,14 @@ class SpatialLightColorCard extends HTMLElement {
     const floor=floorId!=null?floors.find(f=>f.id===floorId):floors.find(f=>f.id===source.defaultFloor)||floors[0];
     if(!floor)throw Error('Floor not found.');
     const p=this.normalizeImportedPlan({...source,...floor, width:source.width,height:source.height,rotation:source.rotation,skin:source.skin,appearance:source.appearance,palette:source.palette});
-    const frame=this.importedPlanFrame(p),positions={},labels={},sizes={},glows={},entities=[];
+    const frame=this.importedPlanFrame(p),positions={},labels={},sizes={},glows={},entities=[],canvasElements=[];
     let duplicates=0;
     for(const i of p.items) {
+      if(i.entity.startsWith('sensor.')){
+        canvasElements.push({id:'efp_sensor_'+canvasElements.length,type:'sensor',entity:i.entity,
+          position:frame.percent(i.x,i.y),label:i.name||null,icon:i.icon||null,show_icon:i.showIcon});
+        continue;
+      }
       if(Object.hasOwn(positions,i.entity)){duplicates++;continue;}
       entities.push(i.entity);
       positions[i.entity]=frame.percent(i.x,i.y);
@@ -320,7 +326,7 @@ class SpatialLightColorCard extends HTMLElement {
     });
     const config={...base,type:'custom:spatial-light-color-card',entities,positions,aspect_ratio:frame.W+':'+frame.H,
       title:base.title||source.title||floor.name||'',floorplan_geometry:p,glow_walls:walls,
-      label_overrides:labels,size_overrides:sizes,glow_overrides:glows,canvas_elements:[]};
+      label_overrides:labels,size_overrides:sizes,glow_overrides:glows,canvas_elements:canvasElements};
     delete config.easy_floorplan;delete config.easy_floorplan_floor;
     delete config.background_image;
     if(!entities.includes(config.default_entity))delete config.default_entity;
@@ -8093,8 +8099,11 @@ class SpatialLightColorCard extends HTMLElement {
     const indent = '  ';
     const yamlLines = [`type: custom:spatial-light-color-card`];
     if (this._config.floorplan_geometry) yamlLines.push('floorplan_geometry: '+JSON.stringify(this._config.floorplan_geometry));
+    if (this._config.glow_walls?.length) yamlLines.push('glow_walls: '+JSON.stringify(this._config.glow_walls));
+    if (Object.keys(this._config.glow_overrides||{}).length) yamlLines.push('glow_overrides: '+JSON.stringify(this._config.glow_overrides));
+    if (this._config.glow?.enabled) yamlLines.push('glow: '+JSON.stringify(this._config.glow));
 
-    if (this._config.title) yamlLines.push(`title: ${this._config.title}`);
+    if (this._config.title) yamlLines.push('title: '+JSON.stringify(this._config.title));
     yamlLines.push(`canvas_height: ${this._config.canvas_height}`);
     if (this._config.aspect_ratio) {
       yamlLines.push(`aspect_ratio: "${this._config.aspect_ratio.w}:${this._config.aspect_ratio.h}"`);
@@ -10392,7 +10401,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
         const result=SpatialLightColorCard.importEasyFloorplan(source,floor.id,this._config);
         const c=result.config,p=c.floorplan_geometry;
         candidate=c;
-        status.textContent=c.entities.length+' controllable/supported entities, '+p.walls.length+' walls, '+p.furniture.length+' furniture pieces, '+p.areas.length+' areas.'+(result.duplicates?' '+result.duplicates+' duplicate placements skipped.':'')+' Basic 2D appearance only; other source features and actions are not imported. Replaces existing light positions, canvas elements and glow walls.';
+        status.textContent=c.entities.length+' controllable/supported entities, '+c.canvas_elements.length+' sensor badges, '+p.walls.length+' walls, '+p.furniture.length+' furniture pieces, '+p.areas.length+' areas.'+(result.duplicates?' '+result.duplicates+' duplicate placements skipped.':'')+' Basic 2D appearance only; other source features and actions are not imported. Replaces existing light positions, canvas elements and glow walls.';
         apply.disabled=false;
       }catch(err){status.textContent=String(err.message||err);}
     };

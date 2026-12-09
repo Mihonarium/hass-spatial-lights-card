@@ -10777,7 +10777,7 @@ class SpatialLightColorCard extends HTMLElement {
     if(!this._config.shared_field_adaptive)yamlLines.push('shared_field_adaptive: false');
     if (this._config.glow_walls?.length) yamlLines.push('glow_walls: '+JSON.stringify(this._config.glow_walls));
     if (Object.keys(this._config.glow_overrides||{}).length) yamlLines.push('glow_overrides: '+JSON.stringify(this._config.glow_overrides));
-    if (this._config.glow?.enabled) yamlLines.push('glow: '+JSON.stringify(this._config.glow));
+    if (this._config.glow) yamlLines.push('glow: '+JSON.stringify(this._config.glow));
 
     if (this._config.title) yamlLines.push('title: '+JSON.stringify(this._config.title));
     yamlLines.push(`canvas_height: ${this._config.canvas_height}`);
@@ -10794,7 +10794,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.show_power_button === false) yamlLines.push('show_power_button: false');
     yamlLines.push(`switch_single_tap: ${!!this._config.switch_single_tap}`);
     if (this._config.undo) yamlLines.push('undo: true');
-    if (this._config.undo && this._config.undo_external === false) yamlLines.push('undo_external: false');
+    if (this._config.undo_external === false) yamlLines.push('undo_external: false');
     if (this._config.mobile_controls_layout === 'centered') yamlLines.push('mobile_controls_layout: centered');
     if (this._config.highlight_group_members === false) yamlLines.push('highlight_group_members: false');
     if (this._config.group_diamond === false) yamlLines.push('group_diamond: false');
@@ -10826,7 +10826,15 @@ class SpatialLightColorCard extends HTMLElement {
 
     // Light size settings
     if (this._config.light_size !== 56) yamlLines.push(`light_size: ${this._config.light_size}`);
+    if (this._config.minimal_ui) yamlLines.push('minimal_ui: true');
     if (this._config.icon_only_mode) yamlLines.push(`icon_only_mode: true`);
+    if(this._config.icon_rotation)yamlLines.push('icon_rotation: '+this._config.icon_rotation);
+    if(this._config.icon_mirror!=='none')yamlLines.push('icon_mirror: '+this._config.icon_mirror);
+    for(const k of ['icon_rotation_overrides','icon_mirror_overrides','style_overrides'])if(Object.keys(this._config[k]||{}).length)yamlLines.push(k+': '+JSON.stringify(this._config[k]));
+    if(this._config.custom_css)yamlLines.push('custom_css: '+JSON.stringify(this._config.custom_css));
+    if(this._config.effect_presets?.length)yamlLines.push('effect_presets: '+JSON.stringify(this._config.effect_presets));
+    if(this._config.effect_filter_default!=='any')yamlLines.push('effect_filter_default: '+this._config.effect_filter_default);
+    if(this._config.effect_filter_selected!=='all')yamlLines.push('effect_filter_selected: '+this._config.effect_filter_selected);
 
     // Per-entity size overrides
     if (this._config.size_overrides && Object.keys(this._config.size_overrides).length) {
@@ -10919,10 +10927,10 @@ class SpatialLightColorCard extends HTMLElement {
       }
     }
 
-    yamlLines.push('entities:');
+    yamlLines.push(this._config.entities.length?'entities:':'entities: []');
     this._config.entities.forEach(ent => { yamlLines.push(`${indent}- ${ent}`); });
 
-    yamlLines.push('positions:');
+    yamlLines.push(Object.keys(this._config.positions).length?'positions:':'positions: {}');
     Object.entries(this._config.positions).forEach(([ent, pos]) => {
       yamlLines.push(`${indent}${ent}:`);
       yamlLines.push(`${indent}${indent}x: ${Number(pos.x.toFixed ? pos.x.toFixed(2) : pos.x)}`);
@@ -10957,6 +10965,8 @@ class SpatialLightColorCard extends HTMLElement {
           if (action.url_path) yamlLines.push(`${indent}${indent}${indent}url_path: ${action.url_path}`);
           if (action.entity) yamlLines.push(`${indent}${indent}${indent}entity: ${action.entity}`);
           if (action.service) yamlLines.push(`${indent}${indent}${indent}service: ${action.service}`);
+          if(action.service_data)yamlLines.push(`${indent}${indent}${indent}service_data: ${JSON.stringify(action.service_data)}`);
+          else if(action.data)yamlLines.push(`${indent}${indent}${indent}data: ${JSON.stringify(action.data)}`);
         };
         writeAction('tap_action', el.tap_action);
         writeAction('hold_action', el.hold_action);
@@ -11430,6 +11440,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
     return `
       :host { display: block; }
       .card-config { display: flex; flex-direction: column; gap: 16px; }
+      .settings-search { display:flex; flex-direction:column; gap:4px; }
+      .settings-search input { width:100%; box-sizing:border-box; font:inherit; padding:10px 12px; border:1px solid var(--divider-color,#aaa); border-radius:8px; background:var(--card-background-color,#fff); color:var(--primary-text-color,#222); }
+      .card-config .section[hidden] { display:none!important; }
       .setup-dialog { width:min(94vw,680px); max-height:90dvh; overflow:auto; padding:20px; border:1px solid var(--divider-color,#888); border-radius:12px; background:var(--card-background-color,#fff); color:var(--primary-text-color,#222); }
       .setup-dialog::backdrop { background:rgba(0,0,0,.5); }
       .setup-entry { display:flex; flex-direction:column; gap:10px; }
@@ -12100,7 +12113,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
         ${a.action === 'navigate' ? `<div class="override-row"><label>Path</label><input type="text" data-ce-index="${index}" data-ce-key="${key}.navigation_path" value="${this._esc(a.navigation_path || '')}" placeholder="/lovelace/0"></div>` : ''}
         ${a.action === 'url' ? `<div class="override-row"><label>URL</label><input type="text" data-ce-index="${index}" data-ce-key="${key}.url_path" value="${this._esc(a.url_path || '')}" placeholder="https://..."></div>` : ''}
         ${a.action === 'more-info' || a.action === 'toggle' ? `<div class="override-row"><label>Entity</label><ha-entity-picker class="ce-entity-picker" data-ce-index="${index}" data-ce-key="${key}.entity" data-no-domain-filter allow-custom-entity></ha-entity-picker></div>` : ''}
-        ${a.action === 'call-service' ? `<div class="override-row"><label>Service</label><input type="text" data-ce-index="${index}" data-ce-key="${key}.service" value="${this._esc(a.service || '')}" placeholder="light.turn_on"></div>` : ''}
+        ${a.action === 'call-service' ? `<div class="override-row"><label>Service</label><input type="text" data-ce-index="${index}" data-ce-key="${key}.service" value="${this._esc(a.service || '')}" placeholder="light.turn_on"></div><div class="override-row"><label>Service data (JSON)</label><textarea class="custom-css-textarea" rows="3" data-ce-index="${index}" data-ce-json="${key}" placeholder="{}">${this._esc(a.service_data||a.data?JSON.stringify(a.service_data||a.data,null,2):'')}</textarea></div>` : ''}
       `;
     };
 
@@ -12175,6 +12188,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
             <label>Background</label>
             <ha-switch class="ce-bg-switch" data-ce-index="${index}" ${el.show_background !== false ? 'checked' : ''}></ha-switch>
           </div>` : ''}
+          <div class="ce-section-label">Position</div>
+          ${['x','y'].map(axis=>`<div class="override-row"><label>${axis.toUpperCase()} (%)</label><input type="number" min="0" max="100" step="any" data-ce-index="${index}" data-ce-key="position.${axis}" value="${this._esc(el.position?.[axis]??50)}"></div>`).join('')}
           <div class="ce-section-label">Style</div>
           <div class="override-row">
             <label>Color</label>
@@ -12207,6 +12222,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
             <label>Border radius</label>
             <input type="text" data-ce-index="${index}" data-ce-key="style.border_radius" value="${this._esc(s.border_radius || '')}" placeholder="e.g. 8px">
           </div>
+          <div class="override-row"><label>Text shadow</label><input type="text" data-ce-index="${index}" data-ce-key="style.text_shadow" value="${this._esc(s.text_shadow||'')}" placeholder="Default"></div>
+          <div class="override-row"><label>Letter spacing</label><input type="text" data-ce-index="${index}" data-ce-key="style.letter_spacing" value="${this._esc(s.letter_spacing||'')}" placeholder="Default"></div>
           <div class="ce-section-label">Actions</div>
           ${actionSelect('tap_action', el.tap_action)}
           ${actionSelect('hold_action', el.hold_action)}
@@ -12227,7 +12244,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const alSwitches = SpatialLightColorCard.findAdaptiveSwitches(this._hass);
 
     // Save section collapsed state before re-render
-    if (this.shadowRoot.querySelector('.section')) {
+    if (this.shadowRoot.querySelector('.section')&&!this._settingsQuery) {
       this._collapsedSections = {};
       this.shadowRoot.querySelectorAll('.section[id]').forEach(s => {
         this._collapsedSections[s.id] = s.classList.contains('collapsed');
@@ -12240,6 +12257,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${this._editorStyles()}</style>
       <div class="card-config">
+        <label class="settings-search"><input type="search" id="settingsSearch" aria-label="Search card settings" placeholder="Search card settings…" value="${this._esc(this._settingsQuery||'')}"><small id="settingsSearchStatus" class="sublabel" role="status" hidden></small></label>
         <div class="section" id="section-setup">
           <div class="section-body setup-entry">
             <strong>${config.setup_pending?'Get started with Spatial Lights':'Your light layout'}</strong>
@@ -13068,6 +13086,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       });
     }
 
+    this._filterSettings(this._settingsQuery||'');
     // Setup entity pickers after DOM is ready
     requestAnimationFrame(() => {
       this._setupEntityPickers();
@@ -13075,6 +13094,23 @@ class SpatialLightColorCardEditor extends HTMLElement {
       setTimeout(() => this._setupEntityPickers(), 100);
     });
     this._maybeOpenSetupWizard();
+  }
+
+  _filterSettings(raw) {
+    const root=this.shadowRoot,sections=[...root.querySelectorAll('.card-config > .section')],query=raw.trim().toLowerCase(),was=!!this._settingsQuery;
+    if(query&&!was)this._collapsedSections=Object.fromEntries(sections.map(el=>[el.id,el.classList.contains('collapsed')]));
+    this._settingsQuery=raw;
+    let count=0;
+    const words=query.split(/\s+/).filter(Boolean);
+    for(const section of sections){
+      const corpus=[...section.querySelectorAll('.section-header, .label, label, .sublabel, summary, button, .setup-entry strong')].map(el=>el.textContent).join(' ').toLowerCase();
+      const visible=!words.length||words.every(word=>corpus.includes(word));
+      section.hidden=!visible;if(visible)count++;
+      if(query&&visible)section.classList.remove('collapsed');
+      else if(!query&&was&&this._collapsedSections&&Object.hasOwn(this._collapsedSections,section.id))section.classList.toggle('collapsed',this._collapsedSections[section.id]);
+    }
+    const status=root.getElementById('settingsSearchStatus');
+    if(status){status.hidden=!query;status.textContent=query?(count?count+' matching section(s)':'No matching settings. Try another term.') : '';}
   }
 
   _maybeOpenSetupWizard() {
@@ -13471,11 +13507,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
     dialog.innerHTML='<div class="geometry-editor-top"><strong>Floor geometry</strong><div><button type="button" data-ge-action="undo">Undo</button><button type="button" data-ge-action="redo">Redo</button><button type="button" data-ge-action="cancel">Cancel</button><button type="button" data-ge-action="apply" class="ge-primary">'+(guided?'Finish setup':'Apply')+'</button></div></div>'+
       (guided?'<div class="geometry-setup-progress"><div><strong id="geSetupStep"></strong><small id="geSetupHelp"></small></div><button type="button" id="geSetupNext" class="ge-primary">Next: place lights</button></div>':'')+
       '<div class="geometry-toolbar" role="toolbar" aria-label="Drawing tools">'+
-      [['move','Select / move'],['pan','Pan'],['wall','Wall'],['door','Door'],['room','Room'],['polygon','Polygon room'],['furniture','Furniture'],['light','Add light'],['place','Place lights']].map(([id,label])=>'<button type="button" data-ge-mode="'+id+'">'+label+'</button>').join('')+
+      [['move','Select / move'],['pan','Pan'],['wall','Wall'],['door','Door'],['room','Room'],['polygon','Polygon room'],['furniture','Furniture'],['label','Add label'],['light','Add light'],['place','Place lights']].map(([id,label])=>'<button type="button" data-ge-mode="'+id+'">'+label+'</button>').join('')+
       '<label><input type="checkbox" id="geSnap" checked> Snap</label><button type="button" data-ge-action="finish" hidden>Finish room</button><button type="button" data-ge-action="delete">Delete</button><button type="button" data-ge-action="check">Check plan</button><div class="geometry-zoom"><button type="button" data-ge-action="zoom-out" aria-label="Zoom out">−</button><button type="button" data-ge-action="fit">Fit</button><button type="button" data-ge-action="zoom-in" aria-label="Zoom in">+</button></div></div>'+
       '<div class="geometry-placement" hidden><label for="gePlacementSelect" id="gePlacementProgress"></label><select id="gePlacementSelect" aria-label="Light to place"></select><button type="button" id="geIdentify" title="Request a native short flash; device behavior varies">Flash</button><button type="button" id="gePlacementSkip">Next</button><small id="gePlacementHint" role="status"></small></div>'+
       '<div class="geometry-editor-body"><div class="geometry-workspace"><div class="geometry-plan"><div class="geometry-drawing"></div><svg class="geometry-hit" aria-label="Editable plan"><g></g></svg></div><p class="geometry-message" role="status"></p></div>'+
-      '<aside class="geometry-inspector"><div id="geToolSettings"></div><div id="geInspector"></div><div id="geCheck"></div></aside></div>';
+      '<aside class="geometry-inspector"><div id="geToolSettings"></div><div id="geInspector"></div><details class="advanced-fields"><summary>Plan appearance & bounds</summary><div id="gePlanSettings"></div></details><div id="geCheck"></div></aside></div>';
     root.appendChild(dialog);
     const q=sel=>dialog.querySelector(sel),stage=q('.geometry-plan'),svg=q('.geometry-hit'),hit=svg.querySelector('g'),msg=q('.geometry-message'),workspace=q('.geometry-workspace');
     let zoom=1,pan=null,checkOpen=false;
@@ -13507,6 +13543,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       room:'Drag a rectangle to create a room selection area.',
       polygon:'Tap the room vertices, then Finish room.',
       furniture:'Choose a symbol and tap the plan to place it.',
+      label:'Tap the plan to add a text label. Edit its text and appearance in the inspector.',
       light:'Choose or enter an entity, then tap the plan to place it.',
       place:'Choose a light above, optionally flash it, then tap its physical location.'};
     const frame=()=>C.importedPlanFrame(draft.plan);
@@ -13611,13 +13648,34 @@ class SpatialLightColorCardEditor extends HTMLElement {
         if(C.repairGeometryIssue(draft,issues[Number(b.dataset.geRepair)])){selected=null;save(before);draw();inspector();}
       });
     };
+    const renderPlanSettings=()=>{
+      const p=draft.plan,el=q('#gePlanSettings');
+      const pick=(key,label,values)=>'<label>'+label+'<select data-plan-field="'+key+'">'+values.map(v=>'<option value="'+esc(v)+'" '+(String(p[key])===String(v)?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>';
+      const number=(key,label,min,max,step)=>'<label>'+label+'<input type="number" data-plan-field="'+key+'" value="'+esc(p[key])+'" min="'+min+'" max="'+max+'" step="'+step+'"></label>';
+      const embedded=p.image?.startsWith('data:');
+      el.innerHTML=pick('skin','Plan style',['default','odnetnin','pastel','tron'])+pick('appearance','Appearance',['normal','line-art'])+pick('rotation','Rotation (°)',[0,90,180,270])+number('width','Width (plan units)',1,100000,'any')+number('height','Height (plan units)',1,100000,'any')+'<small>Changing bounds does not move existing objects.</small><label>Background image URL<input type="text" data-plan-field="image" value="'+esc(embedded?'':p.image||'')+'" placeholder="'+(embedded?'Embedded image · enter URL to replace':'/local/floorplan.png')+'"></label>'+(p.image?'<button type="button" id="geRemoveImage">Remove background image</button>':'')+pick('imageFit','Image fit',['stretch','contain','cover'])+number('imageOpacity','Image opacity (0–1)',0,1,.05);
+      el.querySelectorAll('[data-plan-field]').forEach(input=>input.onchange=()=>{
+        const before=clone(draft),key=input.dataset.planField;let v=input.value;
+        if(['width','height','rotation','imageOpacity'].includes(key)){
+          v=Number(v);if(!Number.isFinite(v)||v<Number(input.min||0)||v>Number(input.max||100000))return;
+        }
+        if(key==='image'){
+          if(!v.trim()&&embedded)return;
+          const normalized=C.normalizeImportedPlan({...p,image:v.trim()});
+          if(v.trim()&&!normalized.image){setMessage('Use a valid image URL or /local path.');return;}
+          v=normalized.image;
+        }
+        p[key]=v;save(before);draw();inspector();
+      });
+      q('#geRemoveImage')?.addEventListener('click',()=>{const before=clone(draft);delete p.image;save(before);draw();inspector();});
+    };
     const inspector=()=>{
-      renderCheck();
+      renderCheck();renderPlanSettings();
       const obj=object();let html='<strong>'+({walls:'Wall',openings:'Door / opening',areas:'Room',furniture:'Furniture',light:'Light',texts:'Label'}[selected?.kind]||'No object selected')+'</strong>';
       if(obj){
         const k=selected.kind;
         if(k==='walls')html+=input('x1','Start X',obj.x1)+input('y1','Start Y',obj.y1)+input('x2','End X',obj.x2)+input('y2','End Y',obj.y2)+input('thickness','Thickness',obj.thickness||8)+select('kind','Type',obj.kind||'wall',['wall','railing'])+'<label><input type="checkbox" data-ge-field="divider" '+(obj.divider?'checked':'')+'> Divider</label>';
-        if(k==='areas')html+=input('name','Room name',obj.name,'text')+input('color','Fill colour',obj.color||'','text')+input('opacity','Opacity (0–1)',obj.opacity??.1);
+        if(k==='areas')html+=input('name','Room name',obj.name,'text')+input('color','Fill colour',obj.color||'','text')+input('opacity','Opacity (0–1)',obj.opacity??.1)+input('borderColor','Border colour',obj.borderColor||'','text')+input('borderWidth','Border width',obj.borderWidth??1)+input('labelSize','Label size',obj.labelSize??16)+'<label><input type="checkbox" data-ge-field="showName" '+(obj.showName!==false?'checked':'')+'> Show room name</label>';
         if(k==='openings')html+=select('type','Opening type',obj.type,['door','window','passage','skylight'])+select('motion','Motion',obj.motion||'swing',['swing','slide','roll','fixed'])+input('length','Width',obj.length)+input('angle','Angle',obj.angle)+
           '<label>Door contact / cover<input type="text" list="geDoorEntities" data-ge-field="entity" value="'+esc(obj.entity)+'" placeholder="binary_sensor.door"></label><datalist id="geDoorEntities">'+entityList.filter(id=>/^(binary_sensor|cover)\./.test(id)).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist>'+
           ['invert','flipH','flipV'].map(key=>'<label><input type="checkbox" data-ge-field="'+key+'" '+(obj[key]?'checked':'')+'> '+({invert:'Invert sensor',flipH:'Mirror hinge',flipV:'Mirror swing'}[key])+'</label>').join('');
@@ -13636,7 +13694,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
           if(key==='opacity')val=Math.max(0,Math.min(1,val));
         }
         if(key==='entity'&&val&&!/^(binary_sensor|cover)\.[a-z0-9_]+$/.test(val)){setMessage('Use a binary_sensor or cover entity ID.');inspector();return;}
-        if(key==='color'&&val&&!/^(#[0-9a-f]{3,8}|[a-z]{1,24}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%+-]+\))$/i.test(val)){setMessage('Use a hex or ordinary CSS colour.');inspector();return;}
+        if(['color','borderColor'].includes(key)&&val&&!/^(#[0-9a-f]{3,8}|[a-z]{1,24}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%+-]+\))$/i.test(val)){setMessage('Use a hex or ordinary CSS colour.');inspector();return;}
         item[key]=val||((key==='entity'||key==='color')?undefined:val);
         if(selected.kind==='light'&&['x','y'].includes(key))delete item.placementPending;
         if(selected.kind==='openings'&&['entity','type','motion','invert'].includes(key))item.open=item.type==='passage'||(item.type==='door'&&item.motion==='swing'&&!item.entity&&!item.invert);
@@ -13661,6 +13719,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
         selected={kind:'openings',index:draft.plan.openings.length-1};
       }else if(mode==='furniture'){
         const type=q('#geFurniture').value;draft.plan.furniture.push({...p,type,w:100,h:65,angle:0});selected={kind:'furniture',index:draft.plan.furniture.length-1};
+      }else if(mode==='label'){
+        draft.plan.texts.push({...p,text:'Label',size:16,angle:0});selected={kind:'texts',index:draft.plan.texts.length-1};
       }else if(mode==='light'){
         const id=q('#geLight').value.trim();if(!/^light\.[a-z0-9_]+$/.test(id)){setMessage('Choose or enter a light entity ID first.');return;}
         let index=draft.lights.findIndex(v=>v.id===id);
@@ -13682,7 +13742,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       if(e.button!==0)return;e.preventDefault();
       const p=point(e),at=snap(p,mode==='wall');
       if(mode==='polygon'){vertices.push(at);draw();return;}
-      if(['door','furniture','light','place'].includes(mode)){addAt(at);return;}
+      if(['door','furniture','label','light','place'].includes(mode)){addAt(at);return;}
       if(mode==='wall'||mode==='room'){
         drag={id:e.pointerId,draw:mode,start:at,end:at,before:clone(draft)};svg.setPointerCapture(e.pointerId);draw();return;
       }
@@ -13959,6 +14019,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
     root.getElementById('quickEditPlan')?.addEventListener('click',()=>this._openGeometryEditor());
     root.querySelectorAll('[data-edit-collection]').forEach(b=>b.onclick=()=>this._editAdvancedCollection(b.dataset.editCollection));
     root.getElementById('openGeometryEditor')?.addEventListener('click',()=>this._openGeometryEditor());
+
+    const search=root.getElementById('settingsSearch');
+    if(search){
+      search.addEventListener('input',()=>this._filterSettings(search.value));
+      search.addEventListener('keydown',e=>{if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';this._filterSettings('');}});
+    }
 
     // Section collapse
     root.querySelectorAll('.section-header').forEach(h => {
@@ -14651,6 +14717,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
           } else {
             el[key] = val;
           }
+        } else if (parts[0] === 'position') {
+          const n=Number(val);if(!val.trim()||!Number.isFinite(n)||n<0||n>100)return;
+          el.position={x:50,y:50,...el.position,[parts[1]]:n};
         } else if (parts[0] === 'style') {
           if (!el.style) el.style = {};
           const styleProp = parts[1];
@@ -14689,6 +14758,18 @@ class SpatialLightColorCardEditor extends HTMLElement {
         inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(apply, 400); });
         inp.addEventListener('change', apply);
       }
+    });
+
+    root.querySelectorAll('[data-ce-json]').forEach(el=>el.onchange=()=>{
+      const item=this._config.canvas_elements?.[Number(el.dataset.ceIndex)],key=el.dataset.ceJson;
+      if(!item?.[key])return;
+      try{
+        const raw=el.value.trim(),v=raw?JSON.parse(raw):{};
+        if(!v||typeof v!=='object'||Array.isArray(v))throw Error('Enter a JSON object.');
+        el.setCustomValidity('');delete item[key].data;
+        if(Object.keys(v).length)item[key].service_data=v;else delete item[key].service_data;
+        this._fireConfigChanged();
+      }catch(err){el.setCustomValidity(String(err.message||err));el.reportValidity();}
     });
 
     // Canvas element entity pickers (ha-entity-picker)

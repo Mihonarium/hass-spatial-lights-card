@@ -446,3 +446,30 @@ test('visual settings expose advanced collections, adaptive options and inherite
   assert.deepEqual((await config()).selection_zones[0].points,[[0,0],[30,0],[30,30]]);
   assert.deepEqual(errors,[]);
 });
+
+test('settings search reveals matching sections and geometry appearance is transactional',async t=>{
+  const {page,errors}=await fixture(t);
+  await page.evaluate(()=>{
+    const e=document.createElement('spatial-light-color-card-editor');e._haElementsLoaded=true;
+    e.setConfig({entities:['light.a'],positions:{'light.a':{x:25,y:25}},floorplan_geometry:{width:1000,height:600,skin:'pastel',rotation:0,walls:[],areas:[]}});
+    e.hass=window.makeHass();document.querySelector('main').append(e);window.editor=e;
+  });
+  const e=page.locator('spatial-light-color-card-editor'),search=e.locator('#settingsSearch');
+  await search.fill('relative brightness');
+  assert.equal(await e.locator('#section-interaction').isVisible(),true);
+  assert.equal(await e.locator('#section-interaction').evaluate(el=>el.classList.contains('collapsed')),false);
+  assert.equal(await e.locator('#section-entities').isVisible(),false);
+  await search.fill('');
+  assert.equal(await e.locator('#section-entities').isVisible(),true);
+  assert.equal(await e.locator('#section-interaction').evaluate(el=>el.classList.contains('collapsed')),true);
+  await e.locator('#quickEditPlan').click();
+  const modal=page.locator('.geometry-editor-dialog');
+  await modal.locator('summary').filter({hasText:'Plan appearance'}).click();
+  await modal.locator('[data-plan-field="skin"]').selectOption('tron');
+  await modal.locator('[data-plan-field="rotation"]').selectOption('90');
+  assert.equal(await page.evaluate(()=>window.configEvents.length),0);
+  await modal.locator('[data-ge-action="apply"]').click();
+  const c=await page.evaluate(()=>window.configEvents.at(-1));
+  assert.equal(c.floorplan_geometry.skin,'tron');assert.equal(c.floorplan_geometry.rotation,90);
+  assert.deepEqual(errors,[]);
+});

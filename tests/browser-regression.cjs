@@ -116,6 +116,7 @@ test('geometry editor supports guided placement, native flash, modal keyboard un
   await page.keyboard.press('Control+z');
   assert.equal(await progress.innerText(),'0 / 2 placed');
   assert.equal(await page.evaluate(()=>window.outerUndo),0);
+  await modal.locator('[data-ge-action="redo"]').focus();
   await page.keyboard.press('Control+Shift+Z');
   assert.equal(await progress.innerText(),'1 / 2 placed');
   await modal.locator('[data-ge-action="zoom-in"]').click();

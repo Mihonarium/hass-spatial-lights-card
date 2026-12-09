@@ -508,6 +508,58 @@ class SpatialLightColorCard extends HTMLElement {
     return result;
   }
 
+
+  static checkGeometryDraft(draft,tolerance=8) {
+    const p=draft.plan,walls=p.walls||[],issues=[],duplicates=new Set();
+    const pt=(w,n)=>({x:w['x'+n],y:w['y'+n]});
+    const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+    for(let i=0;i<walls.length;i++){
+      const w=walls[i],a=pt(w,1),b=pt(w,2);
+      if(dist(a,b)<.01){issues.push({kind:'zero',i,label:'Wall '+(i+1)+' has no length',fix:true});duplicates.add(i);continue;}
+      for(let j=0;j<i;j++){
+        if(duplicates.has(j))continue;
+        const v=walls[j],c=pt(v,1),d=pt(v,2);
+        if((dist(a,c)<.01&&dist(b,d)<.01||dist(a,d)<.01&&dist(b,c)<.01)&&!!w.divider===!!v.divider&&(w.kind||'wall')===(v.kind||'wall')){
+          issues.push({kind:'duplicate',i,j,label:'Wall '+(i+1)+' duplicates wall '+(j+1),fix:true});duplicates.add(i);break;
+        }
+      }
+    }
+    for(let i=0;i<walls.length;i++){
+      if(duplicates.has(i))continue;
+      for(const end of [1,2]){
+        const a=pt(walls[i],end);let nearest=null;
+        for(let j=0;j<walls.length;j++){
+          if(j===i||duplicates.has(j))continue;
+          for(const k of [1,2]){
+            const d=dist(a,pt(walls[j],k));
+            if(d<=.01){nearest={d:0};break;}
+            if(d<=tolerance&&(!nearest||d<nearest.d))nearest={j,k,d};
+          }
+          if(nearest?.d===0)break;
+        }
+        if(nearest?.d>0&&i<nearest.j)issues.push({kind:'gap',i,end,j:nearest.j,k:nearest.k,label:'Small gap between walls '+(i+1)+' and '+(nearest.j+1),fix:true});
+      }
+    }
+    (p.openings||[]).forEach((o,i)=>{
+      if(o.type!=='skylight'&&!this.nearestGeometryWall(p,o.x,o.y,tolerance))
+        issues.push({kind:'opening',i,label:'Opening '+(i+1)+' is not attached to a wall',fix:false});
+    });
+    for(const l of draft.lights||[])if(l.x<0||l.y<0||l.x>p.width||l.y>p.height)issues.push({kind:'outside',label:l.id+' is outside the plan',fix:false});
+    return issues.slice(0,200);
+  }
+
+  static repairGeometryIssue(draft,issue) {
+    const walls=draft.plan.walls;
+    if(!issue?.fix||!walls[issue.i])return false;
+    if(issue.kind==='duplicate'||issue.kind==='zero'){walls.splice(issue.i,1);return true;}
+    if(issue.kind==='gap'&&walls[issue.j]){
+      walls[issue.i]['x'+issue.end]=walls[issue.j]['x'+issue.k];
+      walls[issue.i]['y'+issue.end]=walls[issue.j]['y'+issue.k];
+      return true;
+    }
+    return false;
+  }
+
   static nearestGeometryWall(plan,x,y,maxDistance=Infinity) {
     let best=null;
     for(const w of plan.walls){
@@ -2040,7 +2092,7 @@ class SpatialLightColorCard extends HTMLElement {
       // every icon is already correct).
       this._refreshEntityIcons();
       // Scene entities may live off-canvas; refresh just the relevant row.
-      if (this._config.show_matching_scenes && this._selectedLights.size) this._refreshGroupPresets();
+      if ((this._config.show_matching_scenes||this._config.show_save_scene) && this._selectedLights.size) this._refreshGroupPresets();
     }
   }
 
@@ -8278,7 +8330,7 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _getMatchingScenes() {
-    if (!this._config.show_matching_scenes || !this._selectedLights.size) return [];
+    if ((!this._config.show_matching_scenes&&!this._config.show_save_scene) || !this._selectedLights.size) return [];
     const selected = this._selectedSceneLightMembers();
     if (!selected?.size) return [];
     const states = this._hass?.states || {};
@@ -10869,6 +10921,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
       .geometry-editor-dialog button[hidden] { display:none; }
       .geometry-editor-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(170px,240px); flex:1; min-height:0; overflow:auto; }
       .geometry-workspace { min-width:0; padding:12px; overflow:auto; }
+      .geometry-zoom { display:flex; align-items:center; gap:4px; margin-left:auto; }
+      .ge-check-issue { display:flex; flex-wrap:wrap; gap:4px; align-items:center; justify-content:space-between; font-size:12px; }
       .geometry-plan { position:relative; width:100%; max-width:100%; border:1px solid var(--divider-color,#aaa); background:var(--card-background-color,#fff); overflow:hidden; --surface-primary:var(--card-background-color,#fff); --text-primary:var(--primary-text-color,#222); --text-secondary:var(--secondary-text-color,#666); --accent-primary:var(--primary-color,#03a9f4); }
       .geometry-drawing,.geometry-hit { position:absolute; inset:0; width:100%; height:100%; }
       .geometry-drawing>svg { width:100%; height:100%; pointer-events:none; display:block; }
@@ -12118,6 +12172,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <ha-switch id="cfgShuffleColors"></ha-switch>
             </div>
             <div class="input-row">
+              <label>Selection scripts</label><div class="sublabel">Each script receives the selected entities as entity_id. Scripts can have side effects outside the selection.</div>
+              <div id="selectionScriptRows">${(Array.isArray(config.script_buttons)?config.script_buttons:[]).filter(Boolean).map((v,i)=>{const p=typeof v==='string'?{script:v}:v;return '<div class="two-col"><input data-script-label="'+i+'" type="text" placeholder="Label" value="'+this._esc(p.name||'')+'"><span>'+this._esc(p.script||'')+' <button type="button" data-remove-script="'+i+'">Remove</button></span></div>';}).join('')}</div>
+              <div class="two-col"><input id="newSelectionScript" list="selectionScriptChoices" placeholder="script.my_script"><button class="add-ce-btn" id="addSelectionScript" type="button">Add script</button></div>
+              <datalist id="selectionScriptChoices">${Object.keys(this._hass?.states||{}).filter(id=>id.startsWith('script.')).sort().map(id=>'<option value="'+this._esc(id)+'">').join('')}</datalist>
+            </div>
+            <div class="input-row">
               <label>Effect Presets</label>
               <datalist id="allEffectsList">
                 ${[...new Set(entities.flatMap(id => {
@@ -12711,12 +12771,27 @@ class SpatialLightColorCardEditor extends HTMLElement {
     dialog.setAttribute('aria-label','Floor geometry editor');
     dialog.innerHTML='<div class="geometry-editor-top"><strong>Floor geometry</strong><div><button type="button" data-ge-action="undo">Undo</button><button type="button" data-ge-action="redo">Redo</button><button type="button" data-ge-action="cancel">Cancel</button><button type="button" data-ge-action="apply" class="ge-primary">Apply</button></div></div>'+
       '<div class="geometry-toolbar" role="toolbar" aria-label="Drawing tools">'+
-      [['move','Select / move'],['wall','Wall'],['door','Door'],['room','Room'],['polygon','Polygon room'],['furniture','Furniture'],['light','Light']].map(([id,label])=>'<button type="button" data-ge-mode="'+id+'">'+label+'</button>').join('')+
-      '<label><input type="checkbox" id="geSnap" checked> Snap</label><button type="button" data-ge-action="finish" hidden>Finish room</button><button type="button" data-ge-action="delete">Delete</button></div>'+
+      [['move','Select / move'],['pan','Pan'],['wall','Wall'],['door','Door'],['room','Room'],['polygon','Polygon room'],['furniture','Furniture'],['light','Light']].map(([id,label])=>'<button type="button" data-ge-mode="'+id+'">'+label+'</button>').join('')+
+      '<label><input type="checkbox" id="geSnap" checked> Snap</label><button type="button" data-ge-action="finish" hidden>Finish room</button><button type="button" data-ge-action="delete">Delete</button><button type="button" data-ge-action="check">Check plan</button><div class="geometry-zoom"><button type="button" data-ge-action="zoom-out" aria-label="Zoom out">−</button><button type="button" data-ge-action="fit">Fit</button><button type="button" data-ge-action="zoom-in" aria-label="Zoom in">+</button></div></div>'+
       '<div class="geometry-editor-body"><div class="geometry-workspace"><div class="geometry-plan"><div class="geometry-drawing"></div><svg class="geometry-hit" aria-label="Editable plan"><g></g></svg></div><p class="geometry-message" role="status"></p></div>'+
-      '<aside class="geometry-inspector"><div id="geToolSettings"></div><div id="geInspector"></div></aside></div>';
+      '<aside class="geometry-inspector"><div id="geToolSettings"></div><div id="geInspector"></div><div id="geCheck"></div></aside></div>';
     root.appendChild(dialog);
-    const q=sel=>dialog.querySelector(sel),stage=q('.geometry-plan'),svg=q('.geometry-hit'),hit=svg.querySelector('g'),msg=q('.geometry-message');
+    const q=sel=>dialog.querySelector(sel),stage=q('.geometry-plan'),svg=q('.geometry-hit'),hit=svg.querySelector('g'),msg=q('.geometry-message'),workspace=q('.geometry-workspace');
+    let zoom=1,pan=null,checkOpen=false;
+    const setZoom=(value,cx,cy)=>{
+      const rect=stage.getBoundingClientRect(),wr=workspace.getBoundingClientRect();
+      const x=cx??wr.left+wr.width/2,y=cy??wr.top+wr.height/2;
+      const fx=(x-rect.left)/Math.max(1,rect.width),fy=(y-rect.top)/Math.max(1,rect.height);
+      zoom=Math.max(1,Math.min(8,value));
+      stage.style.width=(zoom*100)+'%';stage.style.maxWidth='none';
+      const after=stage.getBoundingClientRect();
+      workspace.scrollLeft+=(after.left+fx*after.width)-x;workspace.scrollTop+=(after.top+fy*after.height)-y;
+      if(zoom===1){workspace.scrollLeft=0;workspace.scrollTop=0;}
+      q('[data-ge-action="fit"]').textContent=zoom===1?'Fit':Math.round(zoom*100)+'%';
+    };
+    workspace.addEventListener('wheel',e=>{
+      if(e.ctrlKey||e.metaKey){e.preventDefault();if(!drag&&!pan)setZoom(zoom*Math.exp(-e.deltaY*.002),e.clientX,e.clientY);}
+    },{passive:false});
     const setMessage=t=>{msg.textContent=t;};
     const getList=k=>k==='light'?draft.lights:draft.plan[k];
     const object=()=>selected?getList(selected.kind)?.[selected.index]:null;
@@ -12725,7 +12800,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       undo.push(before);if(undo.length>80)undo.shift();redo=[];
     };
     const actionButton=id=>q('[data-ge-action="'+id+'"]');
-    const toolModes={move:'Drag a light, wall, door, room or piece of furniture; select walls or rooms to move their handles.',
+    const toolModes={move:'Drag a light, wall, door, room or piece of furniture; select walls or rooms to move their handles.',pan:'Drag to pan; use + / − or Ctrl-wheel to zoom.',
       wall:'Drag from one wall endpoint to the other.',
       door:'Tap near a wall to place a door. Bind a contact or cover in the inspector.',
       room:'Drag a rectangle to create a room selection area.',
@@ -12792,7 +12867,17 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const input=(key,label,value,type='number')=>'<label>'+label+'<input data-ge-field="'+key+'" type="'+type+'" '+(type==='number'?'step="any" ':'')+'value="'+esc(value)+'"></label>';
     const select=(key,label,value,options)=>'<label>'+label+'<select data-ge-field="'+key+'">'+options.map(v=>'<option value="'+esc(v)+'" '+(v===value?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>';
     const entityList=Object.keys(this._hass?.states||{}).filter(id=>/^(light|switch|binary_sensor|cover|input_boolean|scene)\./.test(id)).sort();
+    const renderCheck=()=>{
+      const panel=q('#geCheck');if(!checkOpen){panel.replaceChildren();return;}
+      const issues=C.checkGeometryDraft(draft);
+      panel.innerHTML='<strong>Plan check</strong>'+(issues.length?issues.map((issue,i)=>'<div class="ge-check-issue"><span>'+esc(issue.label)+'</span>'+(issue.fix?'<button type="button" data-ge-repair="'+i+'">'+(issue.kind==='gap'?'Join':'Remove')+'</button>':'')+'</div>').join(''):'<p>No obvious geometry problems.</p>');
+      panel.querySelectorAll('[data-ge-repair]').forEach(b=>b.onclick=()=>{
+        const before=clone(draft);
+        if(C.repairGeometryIssue(draft,issues[Number(b.dataset.geRepair)])){selected=null;save(before);draw();inspector();}
+      });
+    };
     const inspector=()=>{
+      renderCheck();
       const obj=object();let html='<strong>'+({walls:'Wall',openings:'Door / opening',areas:'Room',furniture:'Furniture',light:'Light',texts:'Label'}[selected?.kind]||'No object selected')+'</strong>';
       if(obj){
         const k=selected.kind;
@@ -12849,7 +12934,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
       save(before);draw();inspector();
     };
     svg.addEventListener('pointerdown',e=>{
-      if(e.button!==0||drag)return;e.preventDefault();
+      if(drag||pan)return;
+      if(mode==='pan'||e.button===1||e.ctrlKey||e.metaKey){
+        e.preventDefault();pan={id:e.pointerId,x:e.clientX,y:e.clientY,left:workspace.scrollLeft,top:workspace.scrollTop};
+        svg.setPointerCapture(e.pointerId);return;
+      }
+      if(e.button!==0)return;e.preventDefault();
       const p=point(e),at=snap(p,mode==='wall');
       if(mode==='polygon'){vertices.push(at);draw();return;}
       if(['door','furniture','light'].includes(mode)){addAt(at);return;}
@@ -12864,6 +12954,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       svg.setPointerCapture(e.pointerId);draw();inspector();
     });
     svg.addEventListener('pointermove',e=>{
+      if(pan?.id===e.pointerId){e.preventDefault();workspace.scrollLeft=pan.left+pan.x-e.clientX;workspace.scrollTop=pan.top+pan.y-e.clientY;return;}
       if(!drag||drag.id!==e.pointerId)return;e.preventDefault();
       const p=point(e);
       if(drag.draw){drag.end=snap(p,drag.draw==='wall');draw();return;}
@@ -12883,6 +12974,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       draw();
     });
     const end=(e,cancel=false)=>{
+      if(pan?.id===e.pointerId){pan=null;try{svg.releasePointerCapture(e.pointerId);}catch(_){}return;}
       if(!drag||drag.id!==e.pointerId)return;
       const d=drag;drag=null;
       if(cancel)draft=d.before;
@@ -12898,6 +12990,10 @@ class SpatialLightColorCardEditor extends HTMLElement {
     svg.addEventListener('pointerup',e=>end(e));svg.addEventListener('pointercancel',e=>end(e,true));svg.addEventListener('lostpointercapture',e=>end(e,true));
     dialog.querySelectorAll('[data-ge-mode]').forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.geMode;vertices=[];selected=null;settings();}));
     const run=action=>{
+      if(action==='zoom-in'){setZoom(zoom*1.25);return;}
+      if(action==='zoom-out'){setZoom(zoom/1.25);return;}
+      if(action==='fit'){setZoom(1);return;}
+      if(action==='check'){checkOpen=!checkOpen;renderCheck();return;}
       if(action==='cancel'){dialog.close();return;}
       if(action==='apply'){
         try{this._config=C.geometryEditorConfig(draft,this._config);dialog.close();this._fireConfigChanged();this._render();}
@@ -13336,6 +13432,16 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgMultiSelect','show_multi_select');
     this._bindSwitch('cfgRelativeBrightness','relative_brightness');
     this._bindSwitch('cfgSaveScene','show_save_scene');
+    root.getElementById('addSelectionScript')?.addEventListener('click',()=>{
+      const id=root.getElementById('newSelectionScript')?.value.trim();
+      if(!/^script\.[a-z0-9_]+$/.test(id||''))return;
+      this._config.script_buttons=[...(this._config.script_buttons||[]),{script:id}];this._fireConfigChanged();this._render();
+    });
+    root.querySelectorAll('[data-remove-script]').forEach(b=>b.onclick=()=>{this._config.script_buttons.splice(Number(b.dataset.removeScript),1);this._fireConfigChanged();this._render();});
+    root.querySelectorAll('[data-script-label]').forEach(el=>el.onchange=()=>{
+      const i=Number(el.dataset.scriptLabel),p=this._config.script_buttons[i];
+      this._config.script_buttons[i]={...(typeof p==='string'?{script:p}:p),name:el.value.trim()};this._fireConfigChanged();
+    });
     this._bindSwitch('cfgDynamicDoors','dynamic_doors');
     root.getElementById('cfgGlowRenderer')?.addEventListener('change',e=>{
       if(e.target.value==='shared')this._config.glow_renderer='shared';else delete this._config.glow_renderer;

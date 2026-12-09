@@ -921,6 +921,10 @@ class SpatialLightColorCard extends HTMLElement {
       // horizontal-ish drag. Set false to restore gesture-exclusive canvas.
       canvas_touch_scroll: config.canvas_touch_scroll !== false,
       selection_shape: ['lasso','hold_lasso'].includes(config.selection_shape) ? config.selection_shape : 'rectangle',
+      show_multi_select: config.show_multi_select === true,
+      relative_brightness: config.relative_brightness === true,
+      show_save_scene: config.show_save_scene === true,
+      script_buttons: this._normalizeSelectionScripts(config.script_buttons),
       tap_room_to_select: config.tap_room_to_select === true,
       selection_zones: SpatialLightColorCard.normalizeSelectionZones(config.selection_zones),
       group_selection_exclusions: Array.isArray(config.group_selection_exclusions) ? config.group_selection_exclusions.filter(id => typeof id === 'string') : [],
@@ -2430,6 +2434,8 @@ class SpatialLightColorCard extends HTMLElement {
     // nothing changes anyway.
     if (!this._isEntityAvailable(entity)) return;
 
+    const safe=this._safeSelectionOperands([entity]);
+    if(safe.length!==1||safe[0]!==entity){if(safe.length)this._toggleSelection(safe);else this._announce('Group excluded or its membership cannot be verified');return;}
     const friendly = stateObj.attributes?.friendly_name || entity;
     this._captureUndo('toggle', [entity]);
     if (domain === 'scene') {
@@ -2509,8 +2515,7 @@ class SpatialLightColorCard extends HTMLElement {
     // the light is shown "via group" or was also selected explicitly (e.g. a
     // marquee caught the group and its members) — otherwise the group would
     // keep covering it and the tap would appear to do nothing.
-    const coveringGroup = this._config.highlight_group_members
-      && [...next].some(id => id !== entity && this._expandGroupMembers(id).has(entity));
+    const coveringGroup = [...next].some(id => id !== entity && this._expandGroupMembers(id).has(entity));
     if (next.has(entity) && !coveringGroup) { next.delete(entity); return next; }
     if (coveringGroup) {
       const onCanvas = new Set(this._config.entities || []);
@@ -2542,7 +2547,7 @@ class SpatialLightColorCard extends HTMLElement {
   // they have no off-state. Unavailable entities are skipped.
   _toggleSelection(entities) {
     if (!this._hass || !Array.isArray(entities) || entities.length === 0) return;
-    const candidates = entities.filter(id => {
+    const candidates = this._safeSelectionOperands(entities).filter(id => {
       const [d] = id.split('.');
       if (d === 'binary_sensor') return false;
       return this._isEntityAvailable(id);
@@ -3273,13 +3278,13 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._selectedLights.size > 0) {
       // A member that is also covered by a selected group is served by the
       // group's call — drop it so it is not applied twice.
-      const sel = [...this._selectedLights];
+      const sel = this._safeSelectionOperands([...this._selectedLights]);
       const covered = new Set();
       for (const id of sel) this._expandGroupMembers(id).forEach(m => covered.add(m));
       return sel.filter(id => !covered.has(id));
     }
     if (this._config.default_entity) {
-      return [this._config.default_entity];
+      return this._safeSelectionOperands([this._config.default_entity]);
     }
     return [];
   }
@@ -3664,7 +3669,9 @@ class SpatialLightColorCard extends HTMLElement {
 
     const range = this._resolveTemperatureRange(controlled);
 
-    const avgBrightness = bCnt ? Math.round(bTot / bCnt) : 128;
+    const rel=this._config.relative_brightness?this._relativeBrightnessTargets(controlled):[];
+    const active=rel.filter(id=>this._hass?.states?.[id]?.state==='on').map(id=>this._hass.states[id].attributes?.brightness).filter(Number.isFinite);
+    const avgBrightness = rel.length?(active.length?Math.max(...active):0):(bCnt ? Math.round(bTot / bCnt) : 128);
     const avgTemperatureRaw = tCnt ? Math.round(tTot / tCnt) : Math.round((range.min + range.max) / 2);
     const avgTemperature = this._clampTemperature(avgTemperatureRaw, range);
 
@@ -3714,6 +3721,7 @@ class SpatialLightColorCard extends HTMLElement {
             ${this._config.floorplan_geometry ? this._renderImportedPlan() : '<div class="grid"></div>'}
             ${this._config.glow_renderer==='shared'?'<canvas class="shared-light-field" aria-hidden="true"></canvas>':''}
             ${this._config.entities.length === 0 ? this._renderEmptyState() : this._renderLightsHTML()}
+            ${this._config.show_multi_select?'<button class="multi-select-toggle" id="multiSelectToggle" type="button" aria-pressed="'+!!this._multiSelect+'" title="Tap lights to add or remove them from the selection" aria-label="Multi-select lights"><ha-icon icon="mdi:checkbox-multiple-marked-outline"></ha-icon><span>Multi-select</span></button>':''}
             ${this._renderCanvasElementsHTML()}
             ${controlsPosition === 'floating' ? this._renderControlsFloating(showControls, controlContext) : ''}
           </div>
@@ -3802,6 +3810,11 @@ class SpatialLightColorCard extends HTMLElement {
     }
 
     this._attachEventListeners();
+    const multi=this.shadowRoot.getElementById('multiSelectToggle');
+    if(multi){
+      multi.addEventListener('pointerdown',e=>e.stopPropagation());
+      multi.addEventListener('click',e=>{e.stopPropagation();this._multiSelect=!this._multiSelect;this._lastTap=null;multi.setAttribute('aria-pressed',String(this._multiSelect));this._announce(this._multiSelect?'Multi-select enabled. Tap lights to add or remove.':'Multi-select disabled');});
+    }
     this._attachFloatingControls();
     if(this._floorplanSource){
       this.shadowRoot.getElementById('floorplanSourceStatus')?.querySelector('button')?.addEventListener('click',()=>this._reloadFloorplanSource());
@@ -3919,6 +3932,12 @@ class SpatialLightColorCard extends HTMLElement {
       .floorplan-source-status button:disabled { opacity:.5; cursor:default; }
       .floorplan-source-status[hidden] { display:none; }
       .shared-light-field { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; }
+      .multi-select-toggle { position:absolute; right:8px; top:8px; z-index:48; border:1px solid var(--border-medium); border-radius:999px; padding:6px 9px; min-height:36px; display:flex; align-items:center; gap:4px; background:var(--surface-elevated); color:var(--text-secondary); font:inherit; font-size:11px; cursor:pointer; }
+      .multi-select-toggle[aria-pressed="true"] { color:var(--accent-primary); border-color:var(--accent-primary); }
+      .multi-select-toggle ha-icon { --mdc-icon-size:18px; }
+      .canvas.selecting .multi-select-toggle { visibility:hidden; }
+      .relative-brightness-note { grid-column:1/-1; font-size:11px; color:var(--text-secondary); line-height:1.3; padding:2px 0; }
+      .relative-brightness-note[hidden] { display:none; }
       .canvas:has(.shared-light-field) .light[data-entity^="light."] .light-glow { display:none; }
       .imported-floorplan { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; overflow:hidden; font-family:inherit; }
       .imported-floorplan * { pointer-events:none; }
@@ -5266,6 +5285,8 @@ class SpatialLightColorCard extends HTMLElement {
 
   _syncFloatingControls() {
     const panel=this._els?.controlsFloating;
+    this._els?.canvas?.classList.toggle('selecting',this._floatingSelectionPointer!=null||this._selectionPointerId!=null);
+    const multi=this.shadowRoot?.getElementById('multiSelectToggle');if(multi)multi.setAttribute('aria-pressed',String(!!this._multiSelect));
     if(!panel)return;
     const wanted=!!(this._config.always_show_controls||this._selectedLights.size||this._config.default_entity);
     const selecting=this._config.floating_controls_hide_during_selection&&this._floatingSelectionPointer!=null;
@@ -5374,6 +5395,7 @@ class SpatialLightColorCard extends HTMLElement {
             <input type="range" class="slider" id="brightnessSlider" min="0" max="255" value="${avgState.brightness}" aria-label="Brightness" style="--slider-percent:${brightnessPercent}%;--slider-ratio:${brightnessPercent/100};--slider-fill:${brightnessColor};">
             <span class="slider-value" id="brightnessValue">${Math.round((avgState.brightness/255)*100)}%</span>
           </div>
+          ${this._config.relative_brightness?'<div class="relative-brightness-note" hidden></div>':''}
           <div class="slider-row">
             <input type="range" class="slider temperature" id="temperatureSlider" min="${tempRange.min}" max="${tempRange.max}" value="${clampedTemp}" aria-label="Color temperature" style="--slider-percent:${tempPercent}%;--slider-ratio:${tempPercent/100};">
             <span class="slider-value" id="temperatureValue">${clampedTemp}K</span>
@@ -5384,7 +5406,7 @@ class SpatialLightColorCard extends HTMLElement {
           <div class="preset-separator power-separator" aria-hidden="true"></div>
           <div class="presets-area">${presetsHtml}</div>${this._renderHistoryButtons()}
         </div>
-        ${(this._config.group_presets.length || this._config.show_matching_scenes || this._config.shuffle_colors) ? '<div class="group-preset-area" hidden></div>' : ''}
+        ${(this._config.group_presets.length || this._config.show_matching_scenes || this._config.shuffle_colors || this._config.show_save_scene || this._config.script_buttons.length) ? '<div class="group-preset-area" hidden></div>' : ''}
       </div>
     `;
   }
@@ -5407,6 +5429,7 @@ class SpatialLightColorCard extends HTMLElement {
             <input type="range" class="slider" id="brightnessSlider" min="0" max="255" value="${avgState.brightness}" aria-label="Brightness" style="--slider-percent:${brightnessPercent}%;--slider-ratio:${brightnessPercent/100};--slider-fill:${brightnessColor};">
             <span class="slider-value" id="brightnessValue">${Math.round((avgState.brightness/255)*100)}%</span>
           </div>
+          ${this._config.relative_brightness?'<div class="relative-brightness-note" hidden></div>':''}
           <div class="slider-row">
             <input type="range" class="slider temperature" id="temperatureSlider" min="${tempRange.min}" max="${tempRange.max}" value="${clampedTemp}" aria-label="Color temperature" style="--slider-percent:${tempPercent}%;--slider-ratio:${tempPercent/100};">
             <span class="slider-value" id="temperatureValue">${clampedTemp}K</span>
@@ -5417,7 +5440,7 @@ class SpatialLightColorCard extends HTMLElement {
           <div class="preset-separator power-separator" aria-hidden="true"></div>
           <div class="presets-area">${presetsHtml}</div>${this._renderHistoryButtons()}
         </div>
-        ${(this._config.group_presets.length || this._config.show_matching_scenes || this._config.shuffle_colors) ? '<div class="group-preset-area" hidden></div>' : ''}
+        ${(this._config.group_presets.length || this._config.show_matching_scenes || this._config.shuffle_colors || this._config.show_save_scene || this._config.script_buttons.length) ? '<div class="group-preset-area" hidden></div>' : ''}
       </div>
     `;
   }
@@ -5525,6 +5548,7 @@ class SpatialLightColorCard extends HTMLElement {
       c.classList.toggle('no-brightness-support', !caps.brightness);
     });
     this._updatePowerToggle(context.controlled || []);
+    if(this._config.relative_brightness)this._updateRelativeBrightnessNote(context.controlled||[],brightness);
   }
 
   _updateSliderVisual(el) {
@@ -6015,6 +6039,8 @@ class SpatialLightColorCard extends HTMLElement {
         if (button.dataset.groupPreset !== undefined) this._applyGroupPreset(Number(button.dataset.groupPreset));
         else if (button.dataset.matchingScene) this._activateMatchingScene(button.dataset.matchingScene);
         else if (button.hasAttribute('data-shuffle-colors')) this._shuffleSelectedColors();
+        else if(button.hasAttribute('data-save-light-scene'))this._saveSelectionScene();
+        else if(button.dataset.selectionScript!==undefined)this._runSelectionScript(Number(button.dataset.selectionScript));
       });
     }
     if (this._els.brightnessSlider) {
@@ -6138,7 +6164,8 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _commitSelection(newSelection) {
-    const updatedSelection = new Set(newSelection);
+    const updatedSelection = new Set(this._safeSelectionOperands([...newSelection]));
+    this._relativeBrightnessBasis=null;
     this._selectedLights.clear();
     updatedSelection.forEach(entity => this._selectedLights.add(entity));
     this.updateLights();
@@ -6206,7 +6233,7 @@ class SpatialLightColorCard extends HTMLElement {
       // Only intercept Escape if there's something for us to close/clear,
       // otherwise let Escape behave normally for the rest of the dashboard.
       if (!cardEngaged && this._selectedLights.size === 0 && !this._yamlModalOpen && !this._moreInfoOpen) return;
-      this._selectedLights.clear();
+      this._selectedLights.clear();this._multiSelect=false;this._relativeBrightnessBasis=null;
       if (this._yamlModalOpen) this._yamlModalOpen = false;
       if (this._els.yamlModal) this._els.yamlModal.classList.remove('visible');
       if (this._moreInfoOpen) {
@@ -6225,9 +6252,7 @@ class SpatialLightColorCard extends HTMLElement {
     if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
       if (!cardEngaged) return;
       e.preventDefault();
-      this._selectedLights.clear();
-      this._config.entities.forEach(ent => { if (!(this._config.group_selection_exclusions||[]).includes(ent)) this._selectedLights.add(ent); });
-      this.updateLights();
+      this._commitSelection(this._config.entities.filter(ent=>this._isGroupSelectable(ent)));
       if (this._els.colorWheel) this._requestColorWheelDraw();
     }
 
@@ -6354,10 +6379,10 @@ class SpatialLightColorCard extends HTMLElement {
       const entity = targetLight.dataset.entity;
       const pointerType = e.pointerType || 'mouse';
       if (this._lockPositions && !this._editPositionsMode) {
-        const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+        const additive = e.shiftKey || e.ctrlKey || e.metaKey || !!(this._config.show_multi_select&&this._multiSelect);
         // Single-tap toggling per config; a modifier-click on a light still
         // adds it to the selection so desktop keeps a click-based path.
-        const toggleOnSingleTap = this._togglesOnSingleTap(entity) && !(additive && entity.startsWith('light.'));
+        const toggleOnSingleTap = this._togglesOnSingleTap(entity) && !this._multiSelect && !(additive && entity.startsWith('light.'));
         if (this._longPressTimer) {
           clearTimeout(this._longPressTimer);
           this._longPressTimer = null;
@@ -6520,7 +6545,7 @@ class SpatialLightColorCard extends HTMLElement {
       this._selectionPointerId = e.pointerId;
       this._holdLassoArmed=false;
       this._lassoPoints = this._config.selection_shape==='lasso'&&!this._editPositionsMode ? [{x:this._selectionStart.x,y:this._selectionStart.y}] : null;
-      this._selectionModeAdditive = e.shiftKey || e.ctrlKey || e.metaKey;
+      this._selectionModeAdditive = e.shiftKey || e.ctrlKey || e.metaKey || !!(this._config.show_multi_select&&this._multiSelect);
       this._selectionBase = this._selectionModeAdditive ? new Set(this._selectedLights) : null;
 
       // Touch: fresh gesture, no ownership decision yet.
@@ -6795,7 +6820,7 @@ class SpatialLightColorCard extends HTMLElement {
             this._toggleEntity(this._pendingTap.entity);
           }
           this._lastTap = { entity: this._pendingTap.entity, time: now };
-        } else if (isTouch && this._lastTap && this._lastTap.entity === this._pendingTap.entity && (now - this._lastTap.time) < 350) {
+        } else if (isTouch && !this._multiSelect && this._lastTap && this._lastTap.entity === this._pendingTap.entity && (now - this._lastTap.time) < 350) {
           this._toggleEntity(this._pendingTap.entity);
           this._lastTap = null;
         } else {
@@ -6874,6 +6899,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (!targetLight) return;
     const entity = targetLight.dataset.entity;
     if (!entity) return;
+    if(this._multiSelect)return;
     if (this._togglesOnSingleTap(entity)) {
       return;
     }
@@ -7073,6 +7099,35 @@ class SpatialLightColorCard extends HTMLElement {
 
   _isGroupSelectable(id) {
     return this._isSelectableEntity(id) && !(this._config.group_selection_exclusions || []).includes(id);
+  }
+
+  // Never send a group command that implicitly includes an excluded fixture.
+  // Explicitly selecting an excluded individual light remains possible.
+  _safeSelectionOperands(ids) {
+    const excluded=new Set(this._config.group_selection_exclusions||[]);
+    if(!excluded.size)return [...ids];
+    const explicit=new Set(ids),out=new Set();
+    const visit=(id,ancestors=new Set(),direct=false)=>{
+      if(ancestors.has(id)||(!direct&&excluded.has(id)))return;
+      const children=id.startsWith('light.')?this._knownLightGroupMembers(id):this._groupMembersOf(id);
+      const known=Array.isArray(children)&&children.length;
+      if(!known){
+        // Known group with unresolved membership: cannot prove protection.
+        if(id.startsWith('light.')&&Array.isArray(children))return;
+        if(id.startsWith('scene.'))return;
+        out.add(id);return;
+      }
+      const leaves=id.startsWith('light.')?this._expandLightMembers([id]):null;
+      const members=this._expandGroupMembers(id);
+      const unsafe=[...members].some(m=>excluded.has(m))||id.startsWith('light.')&&!leaves;
+      if(!unsafe){out.add(id);return;}
+      // Scenes cannot be partially applied.
+      if(!id.startsWith('light.'))return;
+      const next=new Set(ancestors);next.add(id);
+      for(const member of children)visit(member,next,false);
+    };
+    for(const id of explicit)visit(id,new Set(),true);
+    return [...out];
   }
 
   _roomSelectionZones() {
@@ -7971,7 +8026,8 @@ class SpatialLightColorCard extends HTMLElement {
 
   _groupPresetMatches(preset) {
     const ids = Object.keys(preset.states);
-    return ids.length === this._selectedLights.size && ids.every(id => this._selectedLights.has(id));
+    const safe=new Set(this._safeSelectionOperands([...this._selectedLights]));
+    return ids.length === safe.size && ids.every(id => safe.has(id));
   }
 
   _groupPresetAvailable(preset) {
@@ -8036,7 +8092,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _selectedSceneLightMembers() {
     // Use real selected lights, not the fallback default entity.
-    return this._expandLightMembers([...this._selectedLights].filter(id => id.startsWith('light.')));
+    return this._expandLightMembers(this._getControlledEntities().filter(id => id.startsWith('light.')));
   }
 
   _resolveSceneMembers(id, hueGroups) {
@@ -8113,7 +8169,7 @@ class SpatialLightColorCard extends HTMLElement {
   _getShuffleSlots() {
     if (!this._config.shuffle_colors) return [];
     const slots = [];
-    for (const id of this._selectedLights) {
+    for (const id of this._getControlledEntities()) {
       if (!id.startsWith('light.') || this._knownLightGroupMembers(id) !== null) continue;
       const st = this._hass?.states?.[id];
       if (st?.state !== 'on') continue;
@@ -8206,6 +8262,69 @@ class SpatialLightColorCard extends HTMLElement {
     }
   }
 
+
+  _normalizeSelectionScripts(raw) {
+    if(!Array.isArray(raw))return [];
+    return raw.slice(0,40).flatMap(v=>{
+      const p=typeof v==='string'?{script:v}:v;
+      if(!p||typeof p!=='object'||!/^script\.[a-z0-9_]+$/.test(p.script||''))return [];
+      return [{script:p.script,name:typeof p.name==='string'?p.name.slice(0,100):'',data:p.data&&typeof p.data==='object'&&!Array.isArray(p.data)?JSON.parse(JSON.stringify(p.data)):{}}];
+    });
+  }
+
+  _renderSelectionActions() {
+    const scripts=this._config.script_buttons||[];
+    if(!this._selectedLights.size)return '';
+    const targets=this._getControlledEntities().filter(id=>this._isEntityAvailable(id));
+    const buttons=scripts.map((p,i)=>{
+      const label=this._escapeHtml(p.name||this._hass?.states?.[p.script]?.attributes?.friendly_name||p.script.split('.')[1]);
+      return '<button class="group-preset-button" type="button" data-selection-script="'+i+'" '+(targets.length?'':'disabled')+' title="Run script with selected entity IDs">'+label+'</button>';
+    }).join('');
+    const members=this._selectedSceneLightMembers();
+    const save=this._config.show_save_scene&&members?.size&&[...members].every(id=>this._isEntityAvailable(id))
+      ?'<button type="button" class="group-preset-button" data-save-light-scene title="Save current selected lights as a persistent Home Assistant scene">+ Save scene</button>':'';
+    return buttons||save?'<div class="group-preset-list selection-actions">'+buttons+save+'</div>':'';
+  }
+
+  async _runSelectionScript(index) {
+    const p=this._config.script_buttons?.[index];
+    if(!p||!this._selectedLights.size)return false;
+    const ids=this._getControlledEntities().filter(id=>this._isEntityAvailable(id));
+    if(!ids.length)return false;
+    // A script is arbitrary user automation. Do not advertise it as undoable.
+    try{await this._hass.callService('script',p.script.split('.')[1],{...p.data,entity_id:ids});return true;}
+    catch(err){this._announce('Script failed: '+String(err?.message||err));return false;}
+  }
+
+  _captureSceneStates() {
+    if(!this._selectedLights.size)return null;
+    const ids=this._selectedSceneLightMembers();
+    if(!ids?.size||![...ids].every(id=>this._isEntityAvailable(id)))return null;
+    const entities={};
+    for(const id of ids){
+      const snap=this._snapshotEntityState(id);
+      if(!snap||!['on','off'].includes(snap.state))return null;
+      const {data}=this._restorePayload(id,snap);
+      entities[id]={state:snap.state,...data};
+    }
+    return entities;
+  }
+
+  async _saveSelectionScene() {
+    const entities=this._captureSceneStates();
+    if(!entities||!this._hass?.callApi){this._announce('Cannot save this selection as a scene');return false;}
+    const name=window.prompt('Save '+Object.keys(entities).length+' lights as a Home Assistant scene:','')?.trim();
+    if(!name)return false;
+    // Unique config id, not the entity ID; this is the API used by HA's
+    // scene editor. Never overwrite an existing scene implicitly.
+    const id=typeof crypto?.randomUUID==='function'?crypto.randomUUID().replaceAll('-',''):Date.now().toString(36)+Math.random().toString(36).slice(2);
+    try{
+      await this._hass.callApi('POST','config/scene/config/'+id,{id,name,entities});
+      this._announce('Saved scene: '+name);
+      return true;
+    }catch(err){this._announce('Scene not saved: '+String(err?.message||err));window.alert('Home Assistant could not save the scene. Scene editing permission and scenes.yaml configuration are required.');return false;}
+  }
+
   _renderGroupPresetContent() {
     const presets = this._config.group_presets || [];
     const matches = presets.map((p,i) => ({p,i})).filter(({p}) => this._groupPresetMatches(p));
@@ -8227,7 +8346,7 @@ class SpatialLightColorCard extends HTMLElement {
   _refreshGroupPresets() {
     const area = this.shadowRoot?.querySelector('.group-preset-area');
     if (!area) return;
-    const html = this._renderGroupPresetContent() + this._renderMatchingSceneContent() + this._renderShuffleContent();
+    const html = this._renderGroupPresetContent() + this._renderMatchingSceneContent() + this._renderShuffleContent()+this._renderSelectionActions();
     if (area._groupPresetHtml !== html) {
       area.innerHTML = html;
       area._groupPresetHtml = html;
@@ -8793,6 +8912,55 @@ class SpatialLightColorCard extends HTMLElement {
     this._updateSliderVisual(this._els.brightnessSlider);
     this._pendingBrightness = val;
   }
+
+  _relativeBrightnessTargets(controlled) {
+    const leaves=this._expandLightMembers(controlled.filter(id=>id.startsWith('light.')));
+    return leaves?[...leaves].filter(id=>this._getServiceTargets([id],'brightness').length):[];
+  }
+
+  static scaleBrightnessRatios(levels,target) {
+    if(!levels.length)return [];
+    const max=Math.max(1,...levels);
+    return levels.map(v=>target===0?0:Math.max(1,Math.min(255,Math.round(v*target/max))));
+  }
+
+  _relativeBrightnessLevels(ids) {
+    const key=JSON.stringify(ids.slice().sort());
+    const read=id=>{const st=this._hass?.states?.[id];const b=st?.attributes?.brightness;return Number.isFinite(b)&&b>0?b:255;};
+    const now=Date.now(),prior=this._relativeBrightnessBasis;
+    if(prior?.key===key&&now-prior.at<1200)return ids.map(id=>prior.levels[id]);
+    const levels=Object.fromEntries(ids.map(id=>[id,read(id)]));
+    this._relativeBrightnessBasis={key,levels,at:now};
+    return ids.map(id=>levels[id]);
+  }
+
+  _applyRelativeBrightness(controlled,b) {
+    const ids=this._relativeBrightnessTargets(controlled);
+    if(!ids.length){this._announce('Cannot verify the individual lights in this group');return;}
+    const levels=this._relativeBrightnessLevels(ids),scaled=SpatialLightColorCard.scaleBrightnessRatios(levels,b);
+    this._relativeBrightnessBasis.at=Date.now();
+    this._captureUndo('brightness',ids);
+    const groups=new Map();
+    ids.forEach((id,i)=>{const v=scaled[i];if(!groups.has(v))groups.set(v,[]);groups.get(v).push(id);});
+    for(const [brightness,targets] of groups){
+      const plan=this._planGroupedDispatch(targets,'brightness');
+      for(const id of plan.groups)this._svc('light',brightness?'turn_on':'turn_off',brightness?{entity_id:id,brightness}:{entity_id:id}).catch(console.warn);
+      if(plan.uncovered.length)this._svc('light',brightness?'turn_on':'turn_off',brightness?{entity_id:plan.uncovered,brightness}:{entity_id:plan.uncovered}).catch(console.warn);
+    }
+    if(b>=254&&scaled.some(v=>v<254))this._announce('Relative brightness: brightest light at 100%; other lights keep their lower levels.');
+    this._updateRelativeBrightnessNote(controlled,b);
+  }
+
+  _updateRelativeBrightnessNote(controlled,level) {
+    const note=this.shadowRoot?.querySelector('.relative-brightness-note');
+    if(!note)return;
+    const ids=this._relativeBrightnessTargets(controlled);
+    note.hidden=!(this._config.relative_brightness&&ids.length>1);
+    if(!note.hidden){
+      note.textContent=level>=254?'Relative: 100% is the brightest light. Others may remain dimmer.':'Relative brightness · preserves ratios; 100% refers to the brightest light.';
+    }
+  }
+
   _handleBrightnessChange() {
     if (this._pendingBrightness == null) return;
     if (this._els.brightnessSlider && this._els.brightnessSlider.dataset.ignoreChange === 'true') {
@@ -8804,6 +8972,7 @@ class SpatialLightColorCard extends HTMLElement {
 
     const b = this._pendingBrightness;
     this._pendingBrightness = null;
+    if(this._config.relative_brightness){this._applyRelativeBrightness(controlled,b);return;}
     this._captureUndo('brightness', controlled);
     const plan = this._planGroupedDispatch(controlled, 'brightness');
     for (const groupId of plan.groups) {
@@ -9870,6 +10039,10 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.light_single_tap) yamlLines.push('light_single_tap: true');
     if (this._config.canvas_touch_scroll === false) yamlLines.push('canvas_touch_scroll: false');
     if (['lasso','hold_lasso'].includes(this._config.selection_shape)) yamlLines.push('selection_shape: '+this._config.selection_shape);
+    if(this._config.show_multi_select)yamlLines.push('show_multi_select: true');
+    if(this._config.relative_brightness)yamlLines.push('relative_brightness: true');
+    if(this._config.show_save_scene)yamlLines.push('show_save_scene: true');
+    if(this._config.script_buttons.length)yamlLines.push('script_buttons: '+JSON.stringify(this._config.script_buttons));
     if (this._config.tap_room_to_select) yamlLines.push('tap_room_to_select: true');
     if (this._config.selection_zones.length) yamlLines.push('selection_zones: '+JSON.stringify(this._config.selection_zones));
     if (this._config.group_selection_exclusions.length) yamlLines.push('group_selection_exclusions: '+JSON.stringify(this._config.group_selection_exclusions));
@@ -11485,6 +11658,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Tap room to select</div><div class="sublabel">Select lights inside imported areas or YAML selection zones</div></div>
               <ha-switch id="cfgRoomTap"></ha-switch>
             </div>
+            <div class="option-row"><div><div class="label">Multi-select button</div><div class="sublabel">Tap individual lights to add or remove them without holding a modifier</div></div><ha-switch id="cfgMultiSelect"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Relative brightness</div><div class="sublabel">Preserve relative levels; 100% means the brightest light, not every light</div></div><ha-switch id="cfgRelativeBrightness"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Save scenes from selection</div><div class="sublabel">Save the selected lights as a persistent Home Assistant scene</div></div><ha-switch id="cfgSaveScene"></ha-switch></div>
           </div>
         </div>
 
@@ -12197,6 +12373,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgLightTap: c.light_single_tap || false,
       cfgCanvasTouchScroll: c.canvas_touch_scroll !== false,
       cfgRoomTap: c.tap_room_to_select === true,
+      cfgMultiSelect:c.show_multi_select===true,
+      cfgRelativeBrightness:c.relative_brightness===true,
+      cfgSaveScene:c.show_save_scene===true,
       cfgThemeGlass: !!(c.theme && c.theme.glass),
       cfgGlowEnabled: !!(g.enabled),
       cfgDynamicDoors: c.dynamic_doors===true,
@@ -12852,6 +13031,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgLightTap', 'light_single_tap');
     this._bindSwitch('cfgCanvasTouchScroll', 'canvas_touch_scroll');
     this._bindSwitch('cfgRoomTap','tap_room_to_select');
+    this._bindSwitch('cfgMultiSelect','show_multi_select');
+    this._bindSwitch('cfgRelativeBrightness','relative_brightness');
+    this._bindSwitch('cfgSaveScene','show_save_scene');
     this._bindSwitch('cfgDynamicDoors','dynamic_doors');
     root.getElementById('cfgGlowRenderer')?.addEventListener('change',e=>{
       if(e.target.value==='shared')this._config.glow_renderer='shared';else delete this._config.glow_renderer;

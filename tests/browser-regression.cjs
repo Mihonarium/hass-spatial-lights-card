@@ -221,6 +221,12 @@ test('shared worker renders actual pixels, coalesces updates and falls back to C
 
 test('WebGL renders the shared field within 2 premultiplied color levels of CPU and recovers from context loss',async t=>{
   const {page,errors}=await fixture(t);
+  const capable=await page.evaluate(()=>{
+    const gl=document.createElement('canvas').getContext('webgl2');
+    const supported=!!(gl?.getExtension('EXT_color_buffer_float')&&gl.getExtension('EXT_float_blend'));
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return supported;
+  });
   await mountCard(page,{glow_renderer:'shared',shared_field_backend:'webgl',shared_field_resolution:192,shared_field_adaptive:false,glow:{enabled:true,shape:'round',width:'34%',length:'34%',intensity:.9},glow_walls:[{x1:37,y1:0,x2:37,y2:100}]});
   await page.waitForFunction(()=>['webgl','cpu'].includes(window.card._sharedFieldActiveBackend));
   const gpu=await page.evaluate(()=>{
@@ -235,6 +241,7 @@ test('WebGL renders the shared field within 2 premultiplied color levels of CPU 
     return {supported:true,cols,rows,pixels:Array.from(out)};
   });
   if(!gpu.supported){
+    assert.equal(capable,false,'WebGL float blending is supported but the renderer unexpectedly fell back');
     assert.equal(await page.evaluate(()=>window.card._sharedFieldActiveBackend),'cpu');
     t.diagnostic('Float WebGL unavailable on this browser; CPU fallback verified instead.');
     return;
@@ -253,6 +260,7 @@ test('WebGL renders the shared field within 2 premultiplied color levels of CPU 
   }
   assert.ok(lit>100);
   assert.ok(max<=2,'GPU pixel discrepancy: '+max);
+  t.diagnostic('Actual WebGL pixel comparison: max premultiplied channel difference '+max.toFixed(3));
   assert.deepEqual(errors,[]);
 });
 
@@ -278,10 +286,13 @@ test('HA visual updates coalesce without losing intermediate state history or ch
     c._trackExternalChanges=(...a)=>{history++;return track(...a)};
     for(let i=0;i<20;i++){
       const h=c.hass,s=h.states['light.a'];
-      c.hass={...h,states:{...h.states,'light.a':{...s,attributes:{...s.attributes,brightness:60+i*9}}}};
+      c.hass={...h,states:{...h.states,'light.a':{...s,attributes:{...s.attributes,brightness:i%2?231:40}}}};
     }
-    return new Promise(resolve=>requestAnimationFrame(()=>resolve({draws,labels,history,brightness:c.hass.states['light.a'].attributes.brightness})));
+    return new Promise(resolve=>requestAnimationFrame(()=>{
+      const step=c._lightUndoStack.at(-1);
+      resolve({draws,labels,history,brightness:c.hass.states['light.a'].attributes.brightness,before:step?.before?.['light.a']?.brightness,after:step?.after?.['light.a']?.brightness});
+    }));
   });
-  assert.equal(stats.history,20);assert.equal(stats.draws,1);assert.equal(stats.labels,0);assert.equal(stats.brightness,231);
+  assert.equal(stats.history,20);assert.equal(stats.draws,1);assert.equal(stats.labels,0);assert.equal(stats.brightness,231);assert.equal(stats.before,40);assert.equal(stats.after,231);
   await selected(page,['light.a']);assert.deepEqual(errors,[]);
 });

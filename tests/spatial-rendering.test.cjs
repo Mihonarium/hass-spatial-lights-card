@@ -169,6 +169,7 @@ test('incremental dirty illumination is identical to fresh composition for color
   assert.equal(c._composeSharedFrame(frame,result.buffers).dirty,null);
   frame.sources[0]={...frame.sources[0],px:130};update();
   frame.sources.splice(1,1);update();
+  frame.sources.reverse();update();assert.equal(result.dirty.pixelsUpdated,16000);
   frame.version=++c._wallConfigVersion;frame.walls=[{x1:20,y1:0,x2:20,y2:100}];update();
   assert.equal(result.dirty.pixelsUpdated,16000);
   frame.sources=[];update();assert.ok(result.buffers.pixels.every(v=>v===0));

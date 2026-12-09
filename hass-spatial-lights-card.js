@@ -10103,6 +10103,10 @@ class SpatialLightColorCard extends HTMLElement {
       next.set(s.id,{key,bounds});
     }
     for(const [id,old] of prior)if(!next.has(id))mark(old.bounds);
+    // If the caller actually changes accumulation order, all overlapping
+    // pixels may round differently. Normal HA updates preserve this order.
+    const oldOrder=[...prior.keys()].filter(id=>next.has(id)),newOrder=[...next.keys()].filter(id=>prior.has(id));
+    if(oldOrder.some((id,i)=>id!==newOrder[i]))mark({x:0,y:0,width:cols,height:rows});
     buffers.entries=next;
     if(maxY<minY)return {buffers,dirty:null};
     for(let y=minY;y<=maxY;y++)if(right[y]>=left[y])sums.fill(0,3*(y*cols+left[y]),3*(y*cols+right[y]+1));

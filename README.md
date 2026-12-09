@@ -178,6 +178,8 @@ For shared illumination, the Glow editor exposes:
 - `shared_field_backend: worker`: runs the same mask generation and incremental CPU renderer off the main thread. It keeps at most one in-flight and one pending frame; unsupported workers, CSP restrictions or failures fall back to CPU.
 - `shared_field_backend: webgl` (experimental): uses WebGL 2 and float blending for GPU accumulation and tone mapping, with the same cached CPU visibility masks. The texture cache is bounded at 32 MiB in addition to CPU mask storage. Unsupported float textures/blending or context loss fall back automatically to CPU.
 
+A reproducible 50-light warm-cache benchmark is available via `node scripts/benchmark-shared.cjs`. It compares incremental and forced full compositions, checking pixel equality; it does not measure FPS or device/GPU throughput.
+
 These options apply only to shared illumination, not the individual CSS-glow renderer. Worker and WebGL performance depends on the device and browser; GPU output may differ by a small rounding tolerance. No external libraries or network access are required at runtime.
 
 ### Draggable floating controls

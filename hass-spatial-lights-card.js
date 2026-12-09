@@ -432,6 +432,28 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
 
+
+  static areaSetupLayout(hass,ids) {
+    const registry=hass?.entities||{},devices=hass?.devices||{},areas=hass?.areas||{};
+    const groups=new Map();
+    for(const id of [...new Set(ids)]){
+      if(!/^light\.[a-z0-9_]+$/.test(id))continue;
+      const entry=registry[id],area=entry?.area_id||devices[entry?.device_id]?.area_id||'__unassigned__';
+      if(!groups.has(area))groups.set(area,[]);
+      groups.get(area).push(id);
+    }
+    const entries=[...groups.entries()].sort((a,b)=>String(areas[a[0]]?.name||a[0]).localeCompare(String(areas[b[0]]?.name||b[0])));
+    const width=1000,columns=Math.max(1,Math.ceil(Math.sqrt(entries.length*1.5))),rows=Math.max(1,Math.ceil(entries.length/columns)),height=Math.max(450,rows*280);
+    const tileW=width/columns,tileH=height/rows,positions={},zones=[];
+    entries.forEach(([id,members],i)=>{
+      const x=i%columns*tileW,y=Math.floor(i/columns)*tileH,pad=15;
+      zones.push({name:areas[id]?.name||(id==='__unassigned__'?'Unassigned':id),points:[{x:x+pad,y:y+pad},{x:x+tileW-pad,y:y+pad},{x:x+tileW-pad,y:y+tileH-pad},{x:x+pad,y:y+tileH-pad}],showName:true,labelSize:16,opacity:.09,borderWidth:1,borderColor:'#999999'});
+      const nc=Math.max(1,Math.ceil(Math.sqrt(members.length*tileW/tileH))),nr=Math.max(1,Math.ceil(members.length/nc));
+      members.forEach((m,j)=>{positions[m]={x:100*(x+pad+(tileW-2*pad)*(j%nc+1)/(nc+1))/width,y:100*(y+pad+(tileH-2*pad)*(Math.floor(j/nc)+1)/(nr+1))/height};});
+    });
+    return {entities:Object.keys(positions),positions,aspect_ratio:width+':'+height,floorplan_geometry:{width,height,areas:zones},tap_room_to_select:true};
+  }
+
   static geometryEditorDraft(config) {
     let plan=SpatialLightColorCard.normalizeImportedPlan(config.floorplan_geometry);
     const proto=SpatialLightColorCard.prototype;
@@ -857,6 +879,7 @@ class SpatialLightColorCard extends HTMLElement {
       tempMax = parseFloat(config.temperature_max);
     }
 
+    this._autoImageRatio=null;
     const backgroundImage = this._normalizeBackgroundImage(config.background_image);
 
     // Normalize light_size (can be number for pixels)
@@ -1102,6 +1125,20 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** Normalize a single glow config object, filling in defaults. */
+
+  static normalizeGlowSize(value,fallback) {
+    if(typeof value==='string'&&/^\s*\d+(?:\.\d+)?%\s*$/.test(value)){
+      const p=parseFloat(value);return p>0&&p<=500?p+'%':fallback;
+    }
+    const n=Number(value);return Number.isFinite(n)&&n>0?n:fallback;
+  }
+
+  static resolveGlowSize(value,canvasWidth,fallback) {
+    return typeof value==='string'&&value.endsWith('%')
+      ? Math.max(1,parseFloat(value)*canvasWidth/100)
+      : Number.isFinite(value)&&value>0?value:fallback;
+  }
+
   _normalizeGlowConfig(obj) {
     const defaults = {
       enabled: false,
@@ -1127,8 +1164,8 @@ class SpatialLightColorCard extends HTMLElement {
       enabled: obj.enabled === true,
       shape: SpatialLightColorCard.GLOW_SHAPES.includes(obj.shape) ? obj.shape : defaults.shape,
       direction: Number.isFinite(Number(obj.direction)) ? Number(obj.direction) : defaults.direction,
-      length: Number.isFinite(Number(obj.length)) && Number(obj.length) > 0 ? Number(obj.length) : defaults.length,
-      width: Number.isFinite(Number(obj.width)) && Number(obj.width) > 0 ? Number(obj.width) : defaults.width,
+      length: SpatialLightColorCard.normalizeGlowSize(obj.length,defaults.length),
+      width: SpatialLightColorCard.normalizeGlowSize(obj.width,defaults.width),
       intensity: Number.isFinite(Number(obj.intensity)) ? Math.max(0, Math.min(1, Number(obj.intensity))) : defaults.intensity,
       blur: Number.isFinite(Number(obj.blur)) && Number(obj.blur) >= 0 ? Number(obj.blur) : defaults.blur,
       offset_x: Number.isFinite(Number(obj.offset_x)) ? Number(obj.offset_x) : defaults.offset_x,
@@ -1546,8 +1583,7 @@ class SpatialLightColorCard extends HTMLElement {
       const o = {};
       if (val.enabled != null) o.enabled = val.enabled === true;
       if (val.direction != null && Number.isFinite(Number(val.direction))) o.direction = Number(val.direction);
-      if (val.length != null && Number.isFinite(Number(val.length)) && Number(val.length) > 0) o.length = Number(val.length);
-      if (val.width != null && Number.isFinite(Number(val.width)) && Number(val.width) > 0) o.width = Number(val.width);
+      for(const k of ['length','width'])if(val[k]!=null){const n=SpatialLightColorCard.normalizeGlowSize(val[k],null);if(n!==null)o[k]=n;}
       if (val.intensity != null && Number.isFinite(Number(val.intensity))) o.intensity = Math.max(0, Math.min(1, Number(val.intensity)));
       if (val.blur != null && Number.isFinite(Number(val.blur)) && Number(val.blur) >= 0) o.blur = Number(val.blur);
       if (val.offset_x != null && Number.isFinite(Number(val.offset_x))) o.offset_x = Number(val.offset_x);
@@ -1633,10 +1669,11 @@ class SpatialLightColorCard extends HTMLElement {
 
   /** Return the effective glow config for a specific entity (global merged with per-entity overrides). */
   _getGlowConfig(entity_id) {
-    const base = this._config.glow;
-    const override = this._config.glow_overrides[entity_id];
-    if (!override) return base;
-    return { ...base, ...override };
+    const base=this._config.glow,override=this._config.glow_overrides[entity_id];
+    const gc=override?{...base,...override}:base;
+    if(typeof gc.width!=='string'&&typeof gc.length!=='string')return gc;
+    const width=this._els?.canvas?.clientWidth||500;
+    return {...gc,width:SpatialLightColorCard.resolveGlowSize(gc.width,width,60),length:SpatialLightColorCard.resolveGlowSize(gc.length,width,80)};
   }
 
   /** Parse a CSS color string to {r, g, b}. Returns null if unparseable. */
@@ -1932,6 +1969,7 @@ class SpatialLightColorCard extends HTMLElement {
       if (!url && !size && !position && !repeat && !blend && isNaN(opacity)) return null;
       const normalized = {};
       if (url) normalized.url = url;
+      if(value.auto_aspect===true)normalized.auto_aspect=true;
       if (size) normalized.size = size;
       if (position) normalized.position = position;
       if (repeat) normalized.repeat = repeat;
@@ -1942,6 +1980,21 @@ class SpatialLightColorCard extends HTMLElement {
     return null;
   }
 
+
+  _applyAutoImageAspect() {
+    const bg=this._config.background_image,canvas=this._els?.canvas;
+    const token=(this._autoAspectToken||0)+1;this._autoAspectToken=token;
+    if(!canvas||this._config.aspect_ratio||this._config.floorplan_geometry||!bg?.auto_aspect||!bg.url)return;
+    const img=new Image();
+    img.onload=()=>{
+      if(this._autoAspectToken!==token||canvas!==this._els.canvas||!img.naturalWidth||!img.naturalHeight)return;
+      canvas.style.aspectRatio=img.naturalWidth+' / '+img.naturalHeight;canvas.style.height='auto';
+      this._autoImageRatio={w:img.naturalWidth,h:img.naturalHeight};
+      this._updateAllGlows();this._positionFloatingControls();
+    };
+    img.src=bg.url;
+  }
+
   _canvasBackgroundStyle() {
     const bg = this._config.background_image;
     if (!bg) return '';
@@ -1950,7 +2003,8 @@ class SpatialLightColorCard extends HTMLElement {
       const escaped = String(bg.url).replace(/"/g, '%22').replace(/'/g, "\\'");
       vars.push(`--canvas-background-image:url('${escaped}')`);
     }
-    if (bg.size) vars.push(`--canvas-background-size:${bg.size}`);
+    if (bg.auto_aspect && !this._config.aspect_ratio) vars.push('--canvas-background-size:contain');
+    else if (bg.size) vars.push(`--canvas-background-size:${bg.size}`);
     if (bg.position) vars.push(`--canvas-background-position:${bg.position}`);
     if (bg.repeat) vars.push(`--canvas-background-repeat:${bg.repeat}`);
     if (bg.blend_mode) vars.push(`--canvas-background-blend-mode:${bg.blend_mode}`);
@@ -3735,6 +3789,7 @@ class SpatialLightColorCard extends HTMLElement {
 
     // Cache refs once
     this._els.canvas = this.shadowRoot.getElementById('canvas');
+    this._applyAutoImageAspect();
     this._els.controlsFloating = this.shadowRoot.getElementById('controlsFloating');
     this._els.controlsBelow = this.shadowRoot.getElementById('controlsBelow');
     this._els.powerToggle = this.shadowRoot.getElementById('powerToggle');
@@ -10223,7 +10278,7 @@ class SpatialLightColorCard extends HTMLElement {
   // height + 1 row for the controls area. With aspect_ratio the height is
   // width-dependent; estimate against a typical ~500px masonry column.
   getCardSize() {
-    const ar = this._config && this._config.aspect_ratio;
+    const ar = this._config && (this._config.aspect_ratio || (this._config.background_image?.auto_aspect?this._autoImageRatio:null));
     const h = ar ? 500 * (ar.h / ar.w) : ((this._config && this._config.canvas_height) || 450);
     return Math.max(3, Math.ceil(h / 50) + 1);
   }
@@ -10240,7 +10295,7 @@ class SpatialLightColorCard extends HTMLElement {
       ? entities.filter(e => typeof e === 'string' && e.startsWith('light.')).slice(0, 3)
       : [];
     return {
-      entities: lights, positions: {}, title: '',
+      entities: lights, positions: {}, title: '', setup_pending:true,
       canvas_height: 450, grid_size: 25, label_mode: 'smart',
       always_show_controls: false, controls_below: true,
       default_entity: null, show_entity_icons: true, icon_style: 'mdi',
@@ -10670,6 +10725,23 @@ class SpatialLightColorCardEditor extends HTMLElement {
     return `
       :host { display: block; }
       .card-config { display: flex; flex-direction: column; gap: 16px; }
+      .setup-dialog { width:min(94vw,680px); max-height:90dvh; overflow:auto; padding:20px; border:1px solid var(--divider-color,#888); border-radius:12px; background:var(--card-background-color,#fff); color:var(--primary-text-color,#222); }
+      .setup-dialog::backdrop { background:rgba(0,0,0,.5); }
+      .setup-top,.setup-bottom { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+      .setup-bottom { justify-content:flex-end; }
+      .setup-options { display:grid; gap:6px; }
+      .setup-dialog button { font:inherit; color:inherit; border:1px solid var(--divider-color,#bbb); background:var(--secondary-background-color,#eee); border-radius:8px; padding:9px 12px; cursor:pointer; }
+      .setup-options button { text-align:left; display:flex; flex-direction:column; gap:4px; }
+      .setup-options button[aria-pressed="true"] { border-color:var(--primary-color,#03a9f4); }
+      .setup-dialog button:disabled { opacity:.45; }
+      .setup-options small,.setup-message { color:var(--secondary-text-color,#666); }
+      .setup-fields { display:flex; flex-direction:column; gap:8px; margin-top:14px; }
+      .setup-fields label { display:flex; flex-direction:column; gap:4px; }
+      .setup-fields label:has(input[type=checkbox]) { flex-direction:row; align-items:center; }
+      .setup-fields input:not([type=checkbox]),.setup-fields select { font:inherit; color:inherit; background:var(--secondary-background-color,#eee); padding:7px; border:1px solid var(--divider-color,#aaa); border-radius:5px; }
+      .setup-light-list { max-height:220px; overflow:auto; }
+      .setup-light-list details { margin:6px 0; }
+      .setup-light-list details label { margin:5px 0 5px 10px; }
 
       .geometry-editor-dialog { box-sizing:border-box; border:1px solid var(--divider-color,#777); border-radius:12px; width:min(96vw,1400px); height:min(94dvh,1050px); max-width:96vw; max-height:94dvh; padding:0; background:var(--card-background-color,#fff); color:var(--primary-text-color,#222); }
       .geometry-editor-dialog[open] { display:flex; flex-direction:column; }
@@ -11420,6 +11492,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>${this._editorStyles()}</style>
       <div class="card-config">
+        <div class="section" id="section-setup">
+          <div class="section-body"><button type="button" class="add-ce-btn" id="openSetupWizard">${config.setup_pending?'Set up your lights':'Layout setup wizard'}</button><div class="sublabel">Link an existing plan, upload an image, draw, or arrange lights by area.</div></div>
+        </div>
 
 
 
@@ -11538,6 +11613,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div id="cfgBgImageContainer"></div>
             </div>
             <div id="bgSettingsGroup" style="display:flex;flex-direction:column;gap:12px;">
+              <div class="option-row"><div><div class="label">Match background image aspect ratio</div><div class="sublabel">Keep the entire plan visible and aligned on every screen. An explicit aspect ratio takes precedence.</div></div><ha-switch id="cfgBgAutoAspect"></ha-switch></div>
               <div class="two-col">
                 <div class="input-row">
                   <label for="cfgBgSize">Size</label>
@@ -12111,12 +12187,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
               </div>
               <div class="two-col">
                 <div class="input-row">
-                  <label for="cfgGlowLength">Length (px)</label>
-                  <input type="number" id="cfgGlowLength" min="1" max="500" step="5" placeholder="80">
+                  <label for="cfgGlowLength">Length (px or %)</label>
+                  <input type="text" id="cfgGlowLength" placeholder="80 or 20%">
                 </div>
                 <div class="input-row">
-                  <label for="cfgGlowWidth">Width (px)</label>
-                  <input type="number" id="cfgGlowWidth" min="1" max="500" step="5" placeholder="60">
+                  <label for="cfgGlowWidth">Width (px or %)</label>
+                  <input type="text" id="cfgGlowWidth" placeholder="60 or 18%">
                 </div>
               </div>
               <div class="two-col">
@@ -12384,6 +12460,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgLightTap: c.light_single_tap || false,
       cfgCanvasTouchScroll: c.canvas_touch_scroll !== false,
       cfgRoomTap: c.tap_room_to_select === true,
+      cfgBgAutoAspect: c.background_image?.auto_aspect===true,
       cfgMultiSelect:c.show_multi_select===true,
       cfgRelativeBrightness:c.relative_brightness===true,
       cfgSaveScene:c.show_save_scene===true,
@@ -12418,6 +12495,93 @@ class SpatialLightColorCardEditor extends HTMLElement {
   }
 
 
+
+
+  _openSetupWizard() {
+    const C=SpatialLightColorCard,root=this.shadowRoot,esc=v=>this._esc(v??'');
+    const dialog=document.createElement('dialog');dialog.className='setup-dialog';dialog.setAttribute('aria-label','Set up Spatial Lights');
+    dialog.innerHTML='<div class="setup-top"><strong>Set up Spatial Lights</strong><button type="button" data-setup-close aria-label="Close setup">×</button></div>'+
+      '<p>Choose how to arrange your lights. You can change every setting later.</p>'+
+      '<div class="setup-options">'+[
+        ['link','Link an Easy Floorplan','Keep the existing plan synchronized.'],
+        ['image','Upload a floor plan','Use an image or URL and place lights visually.'],
+        ['draw','Draw a floor plan','Draw walls, rooms, doors and place lights.'],
+        ['areas','Arrange by Home Assistant areas','Automatically group lights into rooms.'],
+        ['blank','Freeform canvas','Use the original simple layout.']
+      ].map(([id,title,desc])=>'<button type="button" data-setup-mode="'+id+'"><strong>'+title+'</strong><small>'+desc+'</small></button>').join('')+'</div>'+
+      '<div class="setup-fields"></div><p class="setup-message" role="status"></p><div class="setup-bottom"><button data-setup-close type="button">Cancel</button><button type="button" id="setupApply" disabled>Continue</button></div>';
+    root.appendChild(dialog);
+    const q=k=>dialog.querySelector(k),fields=q('.setup-fields'),message=q('.setup-message'),apply=q('#setupApply');
+    let mode=null,imageData=null,ratio=null,source=null,loading=false;
+    const states=this._hass?.states||{},registry=this._hass?.entities||{},devices=this._hass?.devices||{},areaMap=this._hass?.areas||{};
+    const available=Object.keys(states).filter(id=>id.startsWith('light.')&&states[id]?.state!=='unavailable'&&!Array.isArray(states[id]?.attributes?.entity_id)&&!states[id]?.attributes?.is_hue_group).sort();
+    const current=new Set(this._config.entities||[]);
+    const setMessage=m=>message.textContent=m;
+    const groupKey=id=>registry[id]?.area_id||devices[registry[id]?.device_id]?.area_id||'__unassigned__';
+    const lightsHtml=()=>{
+      const groups=new Map();for(const id of available){const area=groupKey(id);if(!groups.has(area))groups.set(area,[]);groups.get(area).push(id);}
+      return '<label><input id="setupAll" type="checkbox" checked> Select all '+available.length+' lights</label><div class="setup-light-list">'+[...groups].map(([area,ids])=>'<details open><summary>'+esc(areaMap[area]?.name||(area==='__unassigned__'?'Unassigned':area))+' · '+ids.length+'</summary>'+ids.map(id=>'<label><input type="checkbox" name="setupLight" value="'+esc(id)+'" checked>'+esc(states[id]?.attributes?.friendly_name||id)+'</label>').join('')+'</details>').join('')+'</div>';
+    };
+    const bindLights=()=>q('#setupAll')?.addEventListener('change',e=>fields.querySelectorAll('[name=setupLight]').forEach(c=>c.checked=e.target.checked));
+    const readImage=uri=>new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve({w:img.naturalWidth,h:img.naturalHeight});img.onerror=()=>reject(Error('Could not load this image'));img.src=uri;});
+    const choose=async id=>{
+      mode=id;source=null;imageData=null;ratio=null;setMessage('');apply.disabled=false;
+      dialog.querySelectorAll('[data-setup-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.setupMode===mode)));
+      if(id==='link'){
+        fields.innerHTML='<label>Dashboard URL path<input id="setupDashboard" value="'+esc(window.location.pathname.split('/').filter(Boolean)[0]||'lovelace')+'"></label><button type="button" id="setupFind">Find floor plans</button><label>Source<select id="setupSource" disabled></select></label><label>Floor<select id="setupFloor" disabled></select></label>';
+        apply.disabled=true;
+        q('#setupFind').onclick=async()=>{
+          const dashboard=q('#setupDashboard').value.trim().replace(/^\/+|\/+$/g,'');
+          const normalized=dashboard==='lovelace'?null:dashboard;
+          const select=q('#setupSource'),floor=q('#setupFloor');select.replaceChildren();floor.replaceChildren();select.disabled=true;floor.disabled=true;apply.disabled=true;source=null;
+          try{
+            const raw=await this._hass.callWS({type:'lovelace/config',url_path:normalized||null});if(!dialog.isConnected||mode!=='link')return;
+            const options=(raw.views||[]).flatMap((v,i)=>C.findEasyFloorplanCards(v).map((c,j)=>({...c,view:v.path||String(i),card_index:j,label:(v.title||v.path||i)+' / '+c.label})));
+            if(!options.length){setMessage('No Easy Floorplan cards found in this dashboard.');return;}
+            options.forEach((c,i)=>{const o=document.createElement('option');o.value=i;o.textContent=c.label;select.appendChild(o);});select.disabled=false;
+            const update=()=>{
+              const c=options[Number(select.value)];floor.replaceChildren();const fs=C.easyFloorplanFloors(c.config);
+              fs.forEach((f,i)=>{const o=document.createElement('option');o.value=i;o.textContent=f.name||f.id||'Floor '+(i+1);floor.appendChild(o);});floor.disabled=false;
+              const sync=()=>{const selected=fs[Number(floor.value)];source={...(normalized?{dashboard:normalized}:{}),view:c.view,card_index:c.card_index,...(selected?.id!=null?{floor:selected.id}:{})};apply.disabled=!selected;};
+              floor.onchange=sync;sync();
+            };select.onchange=update;update();setMessage(options.length+' floor plan(s) found.');
+          }catch(err){setMessage('Could not read dashboard: '+String(err.message||err));}
+        };q('#setupFind').click();
+      }else{
+        fields.innerHTML=(id==='image'?'<label>Image URL<input id="setupImageUrl" placeholder="/local/floorplan.png"></label><label>Or choose a PNG, JPG or WebP file<input id="setupImageFile" type="file" accept="image/png,image/jpeg,image/webp"></label><p class="sublabel">Files up to 2 MB are embedded in the card configuration; a /local URL is preferable for large plans.</p>':'')+lightsHtml();
+        bindLights();
+        if(id==='image')q('#setupImageFile').onchange=async e=>{
+          const file=e.target.files?.[0];if(!file)return;
+          if(file.size>2000000){setMessage('Choose a smaller image or use a URL.');return;}
+          const reader=new FileReader();reader.onload=()=>{if(mode==='image'){imageData=reader.result;q('#setupImageUrl').value='';setMessage('Image selected.');}};reader.readAsDataURL(file);
+        };
+      }
+    };
+    dialog.querySelectorAll('[data-setup-mode]').forEach(b=>b.addEventListener('click',()=>choose(b.dataset.setupMode)));
+    dialog.querySelectorAll('[data-setup-close]').forEach(b=>b.onclick=()=>dialog.close());
+    apply.onclick=async()=>{
+      if(!mode||loading)return;
+      const ids=[...fields.querySelectorAll('[name=setupLight]:checked')].map(e=>e.value);
+      let next={...this._config,show_matching_scenes:true,show_save_scene:true,show_live_colors:true,selection_shape:'hold_lasso',show_multi_select:true};
+      delete next.setup_pending;delete next.easy_floorplan_source;delete next.easy_floorplan;delete next.easy_floorplan_floor;delete next.floorplan_geometry;delete next.background_image;delete next.aspect_ratio;
+      if(!this._config.setup_pending&&((this._config.entities||[]).length||this._config.floorplan_geometry||this._config.easy_floorplan_source)&&!window.confirm('Replace this card’s existing layout?'))return;
+      if(mode==='link'){if(!source)return;next={...next,entities:[],positions:{},easy_floorplan_source:source,tap_room_to_select:true};}
+      else if(mode==='areas')next={...next,...C.areaSetupLayout(this._hass,ids)};
+      else{
+        next.entities=ids;next.positions={};next.glow_walls=[];next.canvas_elements=[];
+        if(mode==='image'){
+          const uri=q('#setupImageUrl').value.trim()||imageData;if(!uri){setMessage('Choose an image or enter its URL.');return;}
+          loading=true;apply.disabled=true;
+          try{ratio=await readImage(uri);if(!dialog.isConnected)return;next.background_image={url:uri,auto_aspect:true,size:'contain'};next.aspect_ratio=ratio.w+':'+ratio.h;}
+          catch(err){setMessage(String(err.message||err));return;}finally{loading=false;apply.disabled=false;}
+        }
+      }
+      if(!next.entities.includes(next.default_entity))delete next.default_entity;
+      this._config=next;dialog.close();this._fireConfigChanged();this._render();
+      if(mode==='image'||mode==='draw')this._openGeometryEditor();
+    };
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+  }
 
   _openGeometryEditor() {
     if(this._config.easy_floorplan_source)return;
@@ -12707,6 +12871,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
   _attachEditorListeners() {
     const root = this.shadowRoot;
     this._attachEasyFloorplanImporter();
+    root.getElementById('openSetupWizard')?.addEventListener('click',()=>this._openSetupWizard());
     root.getElementById('openGeometryEditor')?.addEventListener('click',()=>this._openGeometryEditor());
 
     // Section collapse
@@ -13042,6 +13207,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgLightTap', 'light_single_tap');
     this._bindSwitch('cfgCanvasTouchScroll', 'canvas_touch_scroll');
     this._bindSwitch('cfgRoomTap','tap_room_to_select');
+    root.getElementById('cfgBgAutoAspect')?.addEventListener('change',e=>{
+      const old=this._config.background_image;
+      this._config.background_image=typeof old==='string'?{url:old}:{...(old||{})};
+      if(e.target.checked)this._config.background_image.auto_aspect=true;else delete this._config.background_image.auto_aspect;
+      this._fireConfigChanged();
+    });
     this._bindSwitch('cfgMultiSelect','show_multi_select');
     this._bindSwitch('cfgRelativeBrightness','relative_brightness');
     this._bindSwitch('cfgSaveScene','show_save_scene');

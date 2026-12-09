@@ -278,11 +278,22 @@ test('HA visual updates coalesce without losing intermediate state history or ch
   const {page,errors}=await fixture(t);
   await mountCard(page,{undo:true,undo_external:true,glow_renderer:'shared',glow:{enabled:true,shape:'round',width:100,length:100}});
   await light(page,'light.a').click();await selected(page,['light.a']);
+  // Drain hover/resize callbacks from the selection gesture. Keep the
+  // pointer over empty space so the selected label set remains stable.
+  await page.mouse.move(1,1);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   const stats=await page.evaluate(()=>{
-    const c=window.card;let draws=0,labels=0,history=0;
-    const draw=c.updateLights.bind(c),label=c._repositionLabels.bind(c),track=c._trackExternalChanges.bind(c);
+    const c=window.card;let draws=0,measurements=0,history=0;
+    const draw=c.updateLights.bind(c),track=c._trackExternalChanges.bind(c);
+    const width=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'offsetWidth').get;
+    const labels=[...c.shadowRoot.querySelectorAll('.light-label')];
+    for(const el of labels)Object.defineProperty(el,'offsetWidth',{configurable:true,get(){measurements++;return width.call(this);}});
+    // Positive control: a cold label layout really measures visible labels.
+    c._labelLayoutKey=null;c._repositionLabels();
+    const coldMeasurements=measurements;measurements=0;
+    c._repositionLabels();
+    const cachedMeasurements=measurements;measurements=0;
     c.updateLights=(...a)=>{draws++;return draw(...a)};
-    c._repositionLabels=(...a)=>{labels++;return label(...a)};
     c._trackExternalChanges=(...a)=>{history++;return track(...a)};
     for(let i=0;i<20;i++){
       const h=c._hass,s=h.states['light.a'];
@@ -290,9 +301,16 @@ test('HA visual updates coalesce without losing intermediate state history or ch
     }
     return new Promise(resolve=>requestAnimationFrame(()=>{
       const step=c._lightUndoStack.at(-1);
-      resolve({draws,labels,history,brightness:c._hass.states['light.a'].attributes.brightness,before:step?.before?.['light.a']?.brightness,after:step?.after?.['light.a']?.brightness});
+      resolve({draws,measurements,coldMeasurements,cachedMeasurements,history,brightness:c._hass.states['light.a'].attributes.brightness,before:step?.before?.['light.a']?.brightness,after:step?.after?.['light.a']?.brightness});
     }));
   });
-  assert.equal(stats.history,20);assert.equal(stats.draws,1);assert.equal(stats.labels,0);assert.equal(stats.brightness,231);assert.equal(stats.before,40);assert.equal(stats.after,231);
+  assert.ok(stats.coldMeasurements>0,'cold layout must measure a visible label');
+  assert.equal(stats.cachedMeasurements,0,'cached layout must not measure labels');
+  assert.equal(stats.history,20);
+  assert.equal(stats.draws,1);
+  assert.equal(stats.measurements,0,'brightness-only updates must not repeat expensive label layout');
+  assert.equal(stats.brightness,231);
+  assert.equal(stats.before,40);
+  assert.equal(stats.after,231);
   await selected(page,['light.a']);assert.deepEqual(errors,[]);
 });

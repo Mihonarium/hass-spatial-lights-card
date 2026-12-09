@@ -1757,11 +1757,11 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** Return the effective glow config for a specific entity (global merged with per-entity overrides). */
-  _getGlowConfig(entity_id) {
+  _getGlowConfig(entity_id,canvasWidth) {
     const base=this._config.glow,override=this._config.glow_overrides[entity_id];
     const gc=override?{...base,...override}:base;
     if(typeof gc.width!=='string'&&typeof gc.length!=='string')return gc;
-    const width=this._els?.canvas?.clientWidth||500;
+    const width=canvasWidth||this._els?.canvas?.clientWidth||500;
     return {...gc,width:SpatialLightColorCard.resolveGlowSize(gc.width,width,60),length:SpatialLightColorCard.resolveGlowSize(gc.length,width,80)};
   }
 
@@ -5967,6 +5967,7 @@ class SpatialLightColorCard extends HTMLElement {
     this._floatingSelectionPointer=null;this._floatingControlDrag=null;
     if(this._sharedFieldRaf!=null){cancelAnimationFrame(this._sharedFieldRaf);this._sharedFieldRaf=null;}
     this._sharedFieldMasks?.clear();
+    this._sharedFieldBuffers=null;this._sharedFieldLastKey=null;
     this._stopFloorplanSourceWatch();
     if (this._boundKeyDown) {
       document.removeEventListener('keydown', this._boundKeyDown);
@@ -9949,8 +9950,11 @@ class SpatialLightColorCard extends HTMLElement {
     this._sharedFieldMasks ||= new Map();
     const key=JSON.stringify([id,px,py,gc.shape,gc.width,length,gc.direction,gc.spread,gc.start_width,gc.edge_softness,gc.falloff,gc.gradient_stops,gc.custom_shape,cols,rows,cw,ch,this._wallConfigVersion]);
     const prior=this._sharedFieldMasks.get(id);
-    if(prior?.key===key)return prior.data;
-    const data=new Float32Array(cols*rows);
+    if(prior?.key===key){
+      // Refresh recency so a seldom-used mask cannot evict active fixtures.
+      this._sharedFieldMasks.delete(id);this._sharedFieldMasks.set(id,prior);
+      return prior.mask;
+    }
     const reach=Math.max(gc.width*1.5,length*1.5,1),sx=cw/cols,sy=ch/rows;
     const relevant=walls.map(w=>({x1:w.x1*cw/100,y1:w.y1*ch/100,x2:w.x2*cw/100,y2:w.y2*ch/100})).filter(w=>
       !(Math.max(w.x1,w.x2)<px-reach||Math.min(w.x1,w.x2)>px+reach||Math.max(w.y1,w.y2)<py-reach||Math.min(w.y1,w.y2)>py+reach));
@@ -9959,14 +9963,33 @@ class SpatialLightColorCard extends HTMLElement {
     const minY=Math.max(0,Math.floor((py-reach)/sy)),maxY=Math.min(rows-1,Math.ceil((py+reach)/sy));
     const angle=gc.direction*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
     const sorted={...gc,gradient_stops:gc.gradient_stops?.slice().sort((a,b)=>a[0]-b[0]),custom_shape:gc.custom_shape?.slice().sort((a,b)=>a[0]-b[0])};
+    // Store only the illuminated bounding rectangle, not a full-plan
+    // Float32 raster per fixture. The weights and occlusion are unchanged.
+    const stride=Math.max(0,maxX-minX+1),temp=new Float32Array(stride*Math.max(0,maxY-minY+1));
+    let x0=cols,y0=rows,x1=-1,y1=-1;
     for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++){
       const cx=(x+.5)*sx,cy=(y+.5)*sy,weight=this._sharedGlowWeight(cx-px,cy-py,sorted,length,cos,sin);
       if(weight<=0||occlusion?.[y*cols+x])continue;
-      data[y*cols+x]=weight;
+      temp[(y-minY)*stride+x-minX]=weight;
+      x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
     }
-    if(this._sharedFieldMasks.size>=128&&!this._sharedFieldMasks.has(id))this._sharedFieldMasks.delete(this._sharedFieldMasks.keys().next().value);
-    this._sharedFieldMasks.set(id,{key,data});
-    return data;
+    const width=Math.max(0,x1-x0+1),height=Math.max(0,y1-y0+1),data=new Float32Array(width*height);
+    for(let y=0;y<height;y++){
+      const start=(y+y0-minY)*stride+x0-minX;
+      data.set(temp.subarray(start,start+width),y*width);
+    }
+    const mask={x:x0,y:y0,width,height,data};
+    // Byte-bounded cache, rather than 128 full-screen rasters (which
+    // could reach 200 MiB at 640px square). Keep more small masks.
+    this._sharedFieldMasks.delete(id);
+    let bytes=0;for(const v of this._sharedFieldMasks.values())bytes+=v.mask.data.byteLength;
+    const limit=32*1024*1024;
+    while(this._sharedFieldMasks.size&&(this._sharedFieldMasks.size>=512||bytes+data.byteLength>limit)){
+      const first=this._sharedFieldMasks.keys().next().value;
+      bytes-=this._sharedFieldMasks.get(first).mask.data.byteLength;this._sharedFieldMasks.delete(first);
+    }
+    this._sharedFieldMasks.set(id,{key,mask});
+    return mask;
   }
 
   static linearLightChannel(v) {
@@ -9974,10 +9997,35 @@ class SpatialLightColorCard extends HTMLElement {
     return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4);
   }
 
+  static encodeSharedChannel(v) {
+    const t=1-Math.exp(-Math.max(0,v));return t<=.0031308?12.92*t:1.055*Math.pow(t,1/2.4)-.055;
+  }
+
+  static writeSharedFieldPixel(out,offset,r,g,b) {
+    if(r===0&&g===0&&b===0){out[offset]=out[offset+1]=out[offset+2]=out[offset+3]=0;return;}
+    const encode=SpatialLightColorCard.encodeSharedChannel;
+    const red=encode(r),green=encode(g),blue=encode(b),alpha=Math.max(red,green,blue);
+    if(alpha>0){
+      out[offset]=Math.round(255*red/alpha);out[offset+1]=Math.round(255*green/alpha);
+      out[offset+2]=Math.round(255*blue/alpha);out[offset+3]=Math.round(255*alpha);
+    }else out[offset]=out[offset+1]=out[offset+2]=out[offset+3]=0;
+  }
+
   static sharedFieldPixel(r,g,b) {
-    const encode=v=>{const t=1-Math.exp(-Math.max(0,v));return t<=.0031308?12.92*t:1.055*Math.pow(t,1/2.4)-.055;};
-    const c=[encode(r),encode(g),encode(b)],alpha=Math.max(...c);
-    return alpha>0?[...c.map(v=>Math.round(255*v/alpha)),Math.round(255*alpha)]:[0,0,0,0];
+    const pixel=new Uint8ClampedArray(4);
+    SpatialLightColorCard.writeSharedFieldPixel(pixel,0,r,g,b);
+    return Array.from(pixel);
+  }
+
+  static accumulateSharedMask(sums,cols,mask,r,g,b) {
+    const {x,y,width,height,data}=mask;
+    for(let row=0;row<height;row++){
+      let k=3*((y+row)*cols+x),i=row*width;
+      for(let col=0;col<width;col++,k+=3,i++){
+        const weight=data[i];
+        if(weight>0){sums[k]+=r*weight;sums[k+1]+=g*weight;sums[k+2]+=b*weight;}
+      }
+    }
   }
 
   _scheduleSharedLightField() {
@@ -9999,7 +10047,7 @@ class SpatialLightColorCard extends HTMLElement {
     const sources=[];
     for(const id of this._config.entities){
       if(!id.startsWith('light.'))continue;
-      const st=this._hass?.states?.[id],gc=this._getGlowConfig(id),pos=this._config.positions[id];
+      const st=this._hass?.states?.[id],gc=this._getGlowConfig(id,cw),pos=this._config.positions[id];
       if(st?.state!=='on'||!gc.enabled||!pos)continue;
       const ratio=Number.isFinite(st.attributes?.brightness)?Math.max(0,Math.min(1,st.attributes.brightness/255)):1;
       const rgb=this._parseColorToRGB(gc.color)||this._parseColorToRGB(this._resolveEntityColor(id,true,st.attributes))||{r:255,g:169,b:90};
@@ -10013,21 +10061,27 @@ class SpatialLightColorCard extends HTMLElement {
     if(key===this._sharedFieldLastKey)return;
     const ctx=surface.getContext('2d');
     if(!ctx)return;
-    this._sharedFieldLastKey=key;
-    surface.width=cols;surface.height=rows;
-    const sums=new Float32Array(cols*rows*3),walls=this._getEffectiveGlowWalls();
+    if(surface.width!==cols)surface.width=cols;
+    if(surface.height!==rows)surface.height=rows;
+    // Canvas backing buffers are expensive to recreate during live
+    // color/brightness updates. Reuse them while raster dimensions match.
+    let buffers=this._sharedFieldBuffers;
+    if(!buffers||buffers.cols!==cols||buffers.rows!==rows){
+      buffers={cols,rows,sums:new Float32Array(cols*rows*3),image:ctx.createImageData(cols,rows)};
+      this._sharedFieldBuffers=buffers;
+    }
+    const {sums,image}=buffers,walls=this._getEffectiveGlowWalls();
+    sums.fill(0);
     for(const {id,gc,px,py,rgb,length,strength} of sources){
       const mask=this._sharedMask(id,px,py,gc,length,cols,rows,cw,ch,walls);
       const c=[rgb.r,rgb.g,rgb.b].map(v=>SpatialLightColorCard.linearLightChannel(v)*strength);
-      for(let i=0;i<mask.length;i++)if(mask[i]>0){
-        const k=i*3,t=mask[i];sums[k]+=c[0]*t;sums[k+1]+=c[1]*t;sums[k+2]+=c[2]*t;
-      }
+      SpatialLightColorCard.accumulateSharedMask(sums,cols,mask,...c);
     }
-    const image=ctx.createImageData(cols,rows);
     for(let i=0;i<cols*rows;i++){
-      const k=i*3;image.data.set(SpatialLightColorCard.sharedFieldPixel(sums[k],sums[k+1],sums[k+2]),i*4);
+      const k=i*3;SpatialLightColorCard.writeSharedFieldPixel(image.data,i*4,sums[k],sums[k+1],sums[k+2]);
     }
     ctx.putImageData(image,0,0);
+    this._sharedFieldLastKey=key;
   }
 
   _updateAllGlows() {

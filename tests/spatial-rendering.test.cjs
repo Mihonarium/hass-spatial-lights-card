@@ -30,11 +30,13 @@ test('shared field reuses visibility and mixes colors additively',()=>{
   const glow=card._normalizeGlowConfig({enabled:true,shape:'round',width:100,length:100});
   const walls=[{x1:50,y1:0,x2:50,y2:100}];
   const mask=card._sharedMask('light.a',25,50,glow,100,100,100,100,100,walls);
-  assert.ok(mask[50*100+35]>0);
-  assert.equal(mask[50*100+60],0);
+  const at=(m,x,y)=>x>=m.x&&x<m.x+m.width&&y>=m.y&&y<m.y+m.height?m.data[(y-m.y)*m.width+x-m.x]:0;
+  assert.ok(at(mask,35,50)>0);
+  assert.equal(at(mask,60,50),0);
+  assert.ok(mask.data.byteLength<100*100*4);
   assert.equal(card._sharedMask('light.a',25,50,glow,100,100,100,100,100,walls),mask);
   card._wallConfigVersion++;
-  assert.ok(card._sharedMask('light.a',25,50,glow,100,100,100,100,100,[])[50*100+60]>0);
+  assert.ok(at(card._sharedMask('light.a',25,50,glow,100,100,100,100,100,[]),60,50)>0);
   const purple=Card.sharedFieldPixel(.8,0,.8);
   assert.equal(purple[0],purple[2]);assert.equal(purple[1],0);assert.ok(purple[3]>0);
   assert.equal(Card.sharedFieldPixel(0,0,0)[3],0);
@@ -105,4 +107,46 @@ test('hold-lasso is temporary, does not clear on hold, and cannot steal an ongoi
   assert.equal(c._activateSelectionHold(7),true);
   assert.equal(c._holdLassoArmed,false);
   assert.equal(c._selectedLights.size,0);
+});
+
+test('cropped shared masks reproduce every reference weight and blend exactly',()=>{
+  const card=Object.create(Card.prototype);card._wallConfigVersion=1;
+  const cols=93,rows=67,cw=465,ch=335;
+  const walls=[{x1:40,y1:10,x2:40,y2:80},{x1:10,y1:55,x2:80,y2:55}];
+  const at=(m,x,y)=>x>=m.x&&x<m.x+m.width&&y>=m.y&&y<m.y+m.height?m.data[(y-m.y)*m.width+x-m.x]:0;
+  const sums=new Float32Array(cols*rows*3),reference=new Float32Array(sums.length);
+  for(const [j,shape] of ['round','oval','cone','semicone','beam','spotlight','bar','custom'].entries()){
+    const gc=card._normalizeGlowConfig({enabled:true,shape,width:85,length:130,direction:j*29,edge_softness:.2,custom_shape:[[0,1],[90,.5],[180,.8],[270,.6]],gradient_stops:[[0,1],[70,.4],[100,0]]});
+    const px=40+j*49,py=55+j*28,length=128,reach=Math.max(gc.width*1.5,length*1.5,1);
+    const mask=card._sharedMask('light.'+j,px,py,gc,length,cols,rows,cw,ch,walls);
+    const angle=gc.direction*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
+    for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+      const cx=(x+.5)*cw/cols,cy=(y+.5)*ch/rows;
+      const inside=x>=Math.max(0,Math.floor((px-reach)/(cw/cols)))&&x<=Math.min(cols-1,Math.ceil((px+reach)/(cw/cols)))&&y>=Math.max(0,Math.floor((py-reach)/(ch/rows)))&&y<=Math.min(rows-1,Math.ceil((py+reach)/(ch/rows)));
+      const blocked=walls.some(w=>card._isRayBlockedBySegment(px,py,cx,cy,w.x1*cw/100,w.y1*ch/100,w.x2*cw/100,w.y2*ch/100));
+      const expected=inside&&!blocked?Math.fround(card._sharedGlowWeight(cx-px,cy-py,gc,length,cos,sin)):0;
+      assert.equal(at(mask,x,y),expected);
+      const k=(y*cols+x)*3;
+      if(expected>0){reference[k]+=.3*expected;reference[k+1]+=.6*expected;reference[k+2]+=.9*expected;}
+    }
+    Card.accumulateSharedMask(sums,cols,mask,.3,.6,.9);
+  }
+  assert.deepEqual(sums,reference);
+  const pixel=new Uint8ClampedArray(4);
+  for(let i=0;i<cols*rows;i++){
+    const k=i*3,r=sums[k],g=sums[k+1],b=sums[k+2];
+    const encode=v=>{const t=1-Math.exp(-Math.max(0,v));return t<=.0031308?12.92*t:1.055*Math.pow(t,1/2.4)-.055;};
+    const c=[encode(r),encode(g),encode(b)],a=Math.max(...c);
+    const expected=a>0?[...c.map(v=>Math.round(255*v/a)),Math.round(255*a)]:[0,0,0,0];
+    Card.writeSharedFieldPixel(pixel,0,r,g,b);
+    assert.deepEqual(Array.from(pixel),expected);
+  }
+});
+test('shared mask cache is byte-bounded even with maximum resolution and many broad lights',()=>{
+  const card=Object.create(Card.prototype);card._wallConfigVersion=0;
+  const gc=card._normalizeGlowConfig({enabled:true,shape:'round',width:2000,length:2000});
+  for(let i=0;i<28;i++)card._sharedMask('light.'+i,320,320,gc,2000,640,640,640,640,[]);
+  const bytes=[...card._sharedFieldMasks.values()].reduce((sum,v)=>sum+v.mask.data.byteLength,0);
+  assert.ok(bytes<=32*1024*1024);
+  assert.ok(card._sharedFieldMasks.size<28);
 });

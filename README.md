@@ -167,7 +167,7 @@ glow:
   scale_with_brightness: true
 ```
 
-The shared renderer accumulates the enabled lights' contributions in linear RGB, then tone-maps them into one translucent field. Light paths are clipped by wall geometry, including dynamic doors; visibility masks are cached and re-used across colour/intensity changes. It supports the existing glow shapes and gradient/falloff settings approximately, with a bounded-resolution canvas. This is a visual lighting approximation, not a physical illuminance simulation. The original individual glow renderer remains the default (`glow_renderer: individual`).
+The shared renderer accumulates the enabled lights' contributions in linear RGB, then tone-maps them into one translucent field. Light paths are clipped by wall geometry, including dynamic doors; visibility masks are cached and re-used across colour/intensity changes. It supports the existing glow shapes and gradient/falloff settings approximately, with a bounded-resolution canvas. Compact, byte-bounded cached masks store only each fixture's illuminated bounding rectangle (up to 32 MiB of mask data per card); the compositor reuses its raster buffers between frames. This is a visual lighting approximation, not a physical illuminance simulation. The original individual glow renderer remains the default (`glow_renderer: individual`).
 
 ### Draggable floating controls
 

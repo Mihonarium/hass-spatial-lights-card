@@ -309,6 +309,7 @@ class SpatialLightColorCard extends HTMLElement {
         ? config.color_presets.filter(c => typeof c === 'string' && c.trim()).map(c => c.trim())
         : [],
       show_live_colors: config.show_live_colors === true,
+      group_presets: this._normalizeGroupPresets(config.group_presets, config.entities),
 
       // Effect presets (array of {effect, icon?} shown as icon circles next to color presets)
       effect_presets: Array.isArray(config.effect_presets)
@@ -3122,6 +3123,21 @@ class SpatialLightColorCard extends HTMLElement {
         grid-column: 2; grid-row: 2;
         display: flex; align-items: center; gap: 6px; min-width: 0;
       }
+      .group-preset-area { grid-column: 1 / -1; grid-row: 3; min-width: 0; order: 4; flex: 1 1 100%; }
+      .group-preset-area[hidden] { display: none !important; }
+      .group-preset-heading { color: var(--text-secondary); font-size: 11px; margin-bottom: 6px; }
+      .group-preset-list { display: flex; flex-wrap: wrap; gap: 6px; }
+      .group-preset-button {
+        display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+        padding: 6px 10px; min-height: 44px; max-width: 100%; overflow-wrap: anywhere;
+        font: inherit; font-size: 12px; color: var(--text-primary); background: var(--surface-tertiary);
+        border: 1px solid var(--border-medium); border-radius: 8px; cursor: pointer;
+      }
+      .group-preset-button:disabled { opacity: .45; cursor: not-allowed; }
+      .group-preset-button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+      .group-preset-dots { display: inline-flex; gap: 2px; }
+      .group-preset-dot { display: inline-block; width: 13px; height: 13px; border-radius: 50%; border: 1px solid var(--border-medium); }
+      .group-preset-dot.off { background: transparent; border-style: dashed; }
       .presets-area {
         display: flex; flex-wrap: wrap; gap: 0; align-items: center; min-width: 0;
         margin-left: -4px; /* Align visual preset circles with slider left edge */
@@ -3712,6 +3728,7 @@ class SpatialLightColorCard extends HTMLElement {
           <div class="preset-separator power-separator" aria-hidden="true"></div>
           <div class="presets-area">${presetsHtml}</div>
         </div>
+        ${this._config.group_presets.length ? '<div class="group-preset-area" hidden></div>' : ''}
       </div>
     `;
   }
@@ -3743,6 +3760,7 @@ class SpatialLightColorCard extends HTMLElement {
           <div class="preset-separator power-separator" aria-hidden="true"></div>
           <div class="presets-area">${presetsHtml}</div>
         </div>
+        ${this._config.group_presets.length ? '<div class="group-preset-area" hidden></div>' : ''}
       </div>
     `;
   }
@@ -4324,6 +4342,16 @@ class SpatialLightColorCard extends HTMLElement {
     }
     // Preset click and highlight handlers (color + temperature)
     this._bindPresetHandlers();
+    const groupPresetArea = this.shadowRoot.querySelector('.group-preset-area');
+    if (groupPresetArea) {
+      groupPresetArea.addEventListener('pointerdown', e => e.stopPropagation());
+      groupPresetArea.addEventListener('click', e => {
+        const button = e.target.closest('button[data-group-preset]');
+        if (!button || button.disabled) return;
+        e.stopPropagation();
+        this._applyGroupPreset(Number(button.dataset.groupPreset));
+      });
+    }
     if (this._els.brightnessSlider) {
       // Input/Change listeners kept for keyboard support but logic dominated by
       // pointer events. Change commits are debounced so a held arrow key doesn't
@@ -6089,6 +6117,123 @@ class SpatialLightColorCard extends HTMLElement {
     return html;
   }
 
+
+  // A group preset is a state map for an exact, explicitly selected set of
+  // light entities. Do not expand it to other lights or dispatch via a scene.
+  _normalizeGroupPresets(raw, entities) {
+    if (!Array.isArray(raw)) return [];
+    const allowed = new Set(entities);
+    return raw.flatMap(preset => {
+      if (!preset || typeof preset.name !== 'string' || !preset.name.trim() ||
+          !preset.states || typeof preset.states !== 'object' || Array.isArray(preset.states)) return [];
+      const entries = Object.entries(preset.states);
+      if (entries.length < 2) return [];
+      const clean = {};
+      for (const [id, value] of entries) {
+        if (!/^light\.[a-z0-9_]+$/.test(id) || !allowed.has(id) || !value ||
+            typeof value !== 'object' || Array.isArray(value)) return [];
+        if (!Object.keys(value).every(k => ['state','brightness','rgb_color','color_temp_kelvin'].includes(k))) return [];
+        const state = value.state ?? 'on';
+        if (state !== 'on' && state !== 'off') return [];
+        if (state === 'off') {
+          if (Object.keys(value).some(k => k !== 'state')) return [];
+          clean[id] = {state};
+          continue;
+        }
+        const data = {state};
+        if ('brightness' in value) {
+          if (!Number.isInteger(value.brightness) || value.brightness < 1 || value.brightness > 255) return [];
+          data.brightness = value.brightness;
+        }
+        if ('rgb_color' in value && 'color_temp_kelvin' in value) return [];
+        if ('rgb_color' in value) {
+          if (!Array.isArray(value.rgb_color) || value.rgb_color.length !== 3 ||
+              !value.rgb_color.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return [];
+          data.rgb_color = [...value.rgb_color];
+        }
+        if ('color_temp_kelvin' in value) {
+          if (!Number.isInteger(value.color_temp_kelvin) || value.color_temp_kelvin < 1000 || value.color_temp_kelvin > 40000) return [];
+          data.color_temp_kelvin = value.color_temp_kelvin;
+        }
+        clean[id] = data;
+      }
+      return [{name:preset.name.trim(),states:clean}];
+    });
+  }
+
+  _groupPresetMatches(preset) {
+    const ids = Object.keys(preset.states);
+    return ids.length === this._selectedLights.size && ids.every(id => this._selectedLights.has(id));
+  }
+
+  _groupPresetAvailable(preset) {
+    return Object.entries(preset.states).every(([id, state]) => {
+      if (!this._isEntityAvailable(id)) return false;
+      if (state.state === 'off') return true;
+      if ('brightness' in state && !this._getServiceTargets([id], 'brightness').length) return false;
+      if ('rgb_color' in state && !this._getServiceTargets([id], 'rgb').length) return false;
+      if ('color_temp_kelvin' in state) {
+        if (!this._getServiceTargets([id], 'color_temp').length) return false;
+        const a = this._hass.states[id].attributes || {};
+        if (Number.isFinite(a.min_color_temp_kelvin) && state.color_temp_kelvin < a.min_color_temp_kelvin) return false;
+        if (Number.isFinite(a.max_color_temp_kelvin) && state.color_temp_kelvin > a.max_color_temp_kelvin) return false;
+      }
+      return true;
+    });
+  }
+
+  _renderGroupPresetContent() {
+    const presets = this._config.group_presets || [];
+    const matches = presets.map((p,i) => ({p,i})).filter(({p}) => this._groupPresetMatches(p));
+    if (!matches.length) return '';
+    return '<div class="group-preset-heading">Combinations for selected lights</div><div class="group-preset-list">' +
+      matches.map(({p,i}) => {
+        const available = this._groupPresetAvailable(p);
+        const colors = Object.values(p.states).slice(0,6).map(v => {
+          if (v.state === 'off') return '<span class="group-preset-dot off"></span>';
+          const rgb = v.rgb_color || (v.color_temp_kelvin ? this._kelvinToRgb(v.color_temp_kelvin) : [230,230,230]);
+          const opacity = v.brightness == null ? 1 : Math.max(.15,v.brightness/255);
+          return '<span class="group-preset-dot" style="background:rgb('+rgb.join(',')+');opacity:'+opacity+'"></span>';
+        }).join('');
+        const label = this._escapeHtml(p.name);
+        return '<button type="button" class="group-preset-button" data-group-preset="'+i+'" '+(available?'':'disabled title="A light is unavailable or does not support this preset"')+'><span class="group-preset-dots" aria-hidden="true">'+colors+'</span><span>'+label+'</span></button>';
+      }).join('')+'</div>';
+  }
+
+  _refreshGroupPresets() {
+    const area = this.shadowRoot?.querySelector('.group-preset-area');
+    if (!area) return;
+    const html = this._renderGroupPresetContent();
+    if (area._groupPresetHtml !== html) {
+      area.innerHTML = html;
+      area._groupPresetHtml = html;
+    }
+    area.hidden = !html;
+  }
+
+  async _applyGroupPreset(index) {
+    const preset = this._config.group_presets?.[index];
+    if (!preset || !this._groupPresetMatches(preset) || !this._groupPresetAvailable(preset)) return false;
+    // Per-entity payloads, batched only when identical. No implicit group expansion.
+    const batches = new Map();
+    for (const [id,{state,...data}] of Object.entries(preset.states)) {
+      const service = state === 'off' ? 'turn_off' : 'turn_on';
+      const key = JSON.stringify([service,data]);
+      if (!batches.has(key)) batches.set(key,{service,data,ids:[]});
+      batches.get(key).ids.push(id);
+    }
+    const hass = this._hass;
+    const results = await Promise.allSettled([...batches.values()].map(async ({service,data,ids}) =>
+      hass.callService('light',service,{...data,entity_id:ids})));
+    if (results.some(r => r.status === 'rejected')) {
+      this._announce('Combination partially or completely failed: '+preset.name);
+      console.warn('[spatial-light-card] combination failed',results.filter(r => r.status === 'rejected'));
+      return false;
+    }
+    this._announceApplied(preset.name,Object.keys(preset.states));
+    return true;
+  }
+
   _renderPresetsContent() {
     const colorHtml = this._renderColorPresets();
     const tempHtml = this._renderTemperaturePresets();
@@ -7402,6 +7547,7 @@ class SpatialLightColorCard extends HTMLElement {
       this._requestColorWheelDraw();
     }
     this._refreshColorPresets();
+    this._refreshGroupPresets();
     this._refreshEntityIcons();
     this._updateCanvasElements();
     this._updateAllGlows();
@@ -7589,6 +7735,7 @@ class SpatialLightColorCard extends HTMLElement {
       });
     }
     if (this._config.show_live_colors) yamlLines.push(`show_live_colors: true`);
+    if (this._config.group_presets.length) yamlLines.push('group_presets: ' + JSON.stringify(this._config.group_presets));
 
     // Adaptive Lighting: emit only what deviates from the defaults
     const al = this._config.adaptive_lighting;

@@ -430,6 +430,74 @@ class SpatialLightColorCard extends HTMLElement {
       imageOpacity:num(source.imageOpacity,1,0,1),walls: walls.slice(0,6000),areas,openings,furniture,texts,items,symbols:this.normalizeImportedFurnitureSymbols(source.symbols)};
   }
 
+
+  static geometryEditorDraft(config) {
+    let plan=SpatialLightColorCard.normalizeImportedPlan(config.floorplan_geometry);
+    const proto=SpatialLightColorCard.prototype;
+    if(!plan){
+      const ratio=proto._normalizeAspectRatio(config.aspect_ratio);
+      const width=1000,height=ratio?width*ratio.h/ratio.w:Math.max(100,2*(Number(config.canvas_height)||450));
+      const bg=proto._normalizeBackgroundImage(config.background_image);
+      plan=SpatialLightColorCard.normalizeImportedPlan({width,height,image:bg?.url,
+        imageFit:bg?.size==='contain'?'contain':bg?.size==='cover'?'cover':'stretch',imageOpacity:bg?.opacity});
+    }
+    const frame=SpatialLightColorCard.importedPlanFrame(plan);
+    const fromPercent=(x,y)=>{
+      const a=x*frame.W/100,b=y*frame.H/100;
+      if(plan.rotation===90)return {x:b,y:plan.height-a};
+      if(plan.rotation===180)return {x:plan.width-a,y:plan.height-b};
+      if(plan.rotation===270)return {x:plan.width-b,y:a};
+      return {x:a,y:b};
+    };
+    // Existing standalone shadow walls are editable geometry too.
+    const key=w=>[w.x1,w.y1,w.x2,w.y2].map(v=>Math.round(v*1e5)).join(',');
+    const derived=new Set(SpatialLightColorCard.planShadowWalls(plan).map(key));
+    for(const w of proto._normalizeGlowWalls(config.glow_walls)){
+      if(derived.has(key(w)))continue;
+      const a=fromPercent(w.x1,w.y1),b=fromPercent(w.x2,w.y2);
+      if(Math.hypot(a.x-b.x,a.y-b.y)>.001)plan.walls.push({x1:a.x,y1:a.y,x2:b.x,y2:b.y,kind:'wall'});
+    }
+    const ids=(config.entities||[]).filter(id=>typeof id==='string'&&/^[a-z_]+\.[a-z0-9_]+$/.test(id));
+    const cols=Math.max(1,Math.ceil(Math.sqrt(ids.length*1.5))),rows=Math.max(1,Math.ceil(ids.length/cols));
+    const lights=ids.map((id,i)=>{
+      const p=config.positions?.[id],x=Number(p?.x),y=Number(p?.y);
+      return {id,...fromPercent(Number.isFinite(x)?x:100*(i%cols+1)/(cols+1),Number.isFinite(y)?y:100*(Math.floor(i/cols)+1)/(rows+1))};
+    });
+    return {plan,lights};
+  }
+
+  static geometryEditorConfig(draft,base) {
+    const p=SpatialLightColorCard.normalizeImportedPlan(draft.plan);
+    if(!p)throw Error('Invalid floor geometry');
+    const frame=SpatialLightColorCard.importedPlanFrame(p),positions={},entities=[];
+    for(const l of draft.lights){
+      if(typeof l.id!=='string'||!/^[a-z_]+\.[a-z0-9_]+$/.test(l.id)||!Number.isFinite(l.x)||!Number.isFinite(l.y)||Object.hasOwn(positions,l.id))continue;
+      entities.push(l.id);positions[l.id]=frame.percent(l.x,l.y);
+    }
+    // The native entity list/positions, not the imported item's former
+    // coordinates, are authoritative for a detached geometry.
+    p.items=[];
+    const result={...base,entities,positions,aspect_ratio:frame.W+':'+frame.H,floorplan_geometry:p,
+      glow_walls:SpatialLightColorCard.planShadowWalls(p)};
+    if(p.openings.some(o=>o.type==='door'&&o.entity)&&base.dynamic_doors!==false)result.dynamic_doors=true;
+    if((base.entities||[]).includes(result.default_entity)&&!entities.includes(result.default_entity))delete result.default_entity;
+    delete result.easy_floorplan;delete result.easy_floorplan_floor;
+    return result;
+  }
+
+  static nearestGeometryWall(plan,x,y,maxDistance=Infinity) {
+    let best=null;
+    for(const w of plan.walls){
+      if(w.divider||w.kind==='railing')continue;
+      const dx=w.x2-w.x1,dy=w.y2-w.y1,len=Math.hypot(dx,dy);
+      if(!len)continue;
+      const t=Math.max(0,Math.min(1,((x-w.x1)*dx+(y-w.y1)*dy)/(len*len)));
+      const px=w.x1+t*dx,py=w.y1+t*dy,d=Math.hypot(x-px,y-py);
+      if(d<=maxDistance&&(!best||d<best.d))best={wall:w,x:px,y:py,d,len,t,angle:Math.atan2(dy,dx)*180/Math.PI};
+    }
+    return best;
+  }
+
   static importedPlanFrame(p) {
     const {width:w,height:h,rotation:r}=p;
     const W=r===90||r===270?h:w,H=r===90||r===270?w:h;
@@ -10371,6 +10439,30 @@ class SpatialLightColorCardEditor extends HTMLElement {
     return `
       :host { display: block; }
       .card-config { display: flex; flex-direction: column; gap: 16px; }
+
+      .geometry-editor-dialog { box-sizing:border-box; border:1px solid var(--divider-color,#777); border-radius:12px; width:min(96vw,1400px); height:min(94dvh,1050px); max-width:96vw; max-height:94dvh; padding:0; background:var(--card-background-color,#fff); color:var(--primary-text-color,#222); }
+      .geometry-editor-dialog[open] { display:flex; flex-direction:column; }
+      .geometry-editor-dialog::backdrop { background:rgba(0,0,0,.55); }
+      .geometry-editor-top,.geometry-toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:12px; border-bottom:1px solid var(--divider-color,#ddd); }
+      .geometry-editor-top { justify-content:space-between; }
+      .geometry-editor-top>div { display:flex; flex-wrap:wrap; gap:6px; }
+      .geometry-editor-dialog button { font:inherit; color:inherit; background:var(--secondary-background-color,#eee); border:1px solid var(--divider-color,#aaa); border-radius:7px; padding:8px 12px; cursor:pointer; }
+      .geometry-editor-dialog button[aria-pressed="true"],.geometry-editor-dialog button.ge-primary { background:var(--primary-color,#03a9f4); color:var(--text-primary-color,#fff); border-color:transparent; }
+      .geometry-editor-dialog button:disabled { opacity:.4; cursor:default; }
+      .geometry-editor-dialog button[hidden] { display:none; }
+      .geometry-editor-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(170px,240px); flex:1; min-height:0; overflow:auto; }
+      .geometry-workspace { min-width:0; padding:12px; overflow:auto; }
+      .geometry-plan { position:relative; width:100%; max-width:100%; border:1px solid var(--divider-color,#aaa); background:var(--card-background-color,#fff); overflow:hidden; }
+      .geometry-drawing,.geometry-hit { position:absolute; inset:0; width:100%; height:100%; }
+      .geometry-drawing>svg { width:100%; height:100%; pointer-events:none; display:block; }
+      .geometry-hit { touch-action:none; user-select:none; cursor:crosshair; }
+      .geometry-message { font-size:13px; color:var(--secondary-text-color,#666); }
+      .geometry-inspector { border-left:1px solid var(--divider-color,#ddd); padding:12px; overflow:auto; min-width:0; }
+      .geometry-inspector>div { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
+      .geometry-inspector label { display:flex; flex-direction:column; gap:4px; font-size:12px; }
+      .geometry-inspector input:not([type=checkbox]),.geometry-inspector select { box-sizing:border-box; width:100%; padding:7px; background:var(--secondary-background-color,#eee); color:inherit; border:1px solid var(--divider-color,#aaa); border-radius:4px; }
+      .geometry-inspector label:has(input[type=checkbox]) { flex-direction:row; align-items:center; }
+      @media(max-width:700px) { .geometry-editor-body { grid-template-columns:1fr; display:block; } .geometry-inspector { border-left:0; border-top:1px solid var(--divider-color,#ddd); } .geometry-inspector>div { display:flex; flex-wrap:wrap; flex-direction:row; } .geometry-inspector label { min-width:130px; flex:1; } }
       .section {
         border: 1px solid var(--divider-color, rgba(0,0,0,0.12));
         border-radius: 8px; overflow: hidden;
@@ -11098,6 +11190,14 @@ class SpatialLightColorCardEditor extends HTMLElement {
       <style>${this._editorStyles()}</style>
       <div class="card-config">
 
+
+
+        <div class="section collapsed" id="section-floor-geometry">
+          <div class="section-header" data-section="floor-geometry"><h3>Floor geometry</h3><span class="chevron">&#9660;</span></div>
+          <div class="section-body">
+            ${config.easy_floorplan_source?'<div class="sublabel">This plan is linked. Edit the original Easy Floorplan card; saved changes appear here.</div>':'<button type="button" class="add-ce-btn" id="openGeometryEditor">Open visual geometry editor</button><div class="sublabel">Draw walls, doors and rooms, place furniture and lights. Changes apply together; the live card keeps its ordinary gestures.</div>'}
+          </div>
+        </div>
 
         <!-- Easy Floorplan import -->
         <div class="section collapsed" id="section-floorplan-import">
@@ -12080,6 +12180,226 @@ class SpatialLightColorCardEditor extends HTMLElement {
   }
 
 
+
+  _openGeometryEditor() {
+    if(this._config.easy_floorplan_source)return;
+    const root=this.shadowRoot,C=SpatialLightColorCard,esc=v=>this._esc(v??'');
+    let draft=C.geometryEditorDraft(this._config),undo=[],redo=[],selected=null,mode='move',drag=null,vertices=[];
+    const clone=v=>JSON.parse(JSON.stringify(v));
+    const dialog=document.createElement('dialog');
+    dialog.className='geometry-editor-dialog';
+    dialog.setAttribute('aria-label','Floor geometry editor');
+    dialog.innerHTML='<div class="geometry-editor-top"><strong>Floor geometry</strong><div><button type="button" data-ge-action="undo">Undo</button><button type="button" data-ge-action="redo">Redo</button><button type="button" data-ge-action="cancel">Cancel</button><button type="button" data-ge-action="apply" class="ge-primary">Apply</button></div></div>'+
+      '<div class="geometry-toolbar" role="toolbar" aria-label="Drawing tools">'+
+      [['move','Select / move'],['wall','Wall'],['door','Door'],['room','Room'],['polygon','Polygon room'],['furniture','Furniture'],['light','Light']].map(([id,label])=>'<button type="button" data-ge-mode="'+id+'">'+label+'</button>').join('')+
+      '<label><input type="checkbox" id="geSnap" checked> Snap</label><button type="button" data-ge-action="finish" hidden>Finish room</button><button type="button" data-ge-action="delete">Delete</button></div>'+
+      '<div class="geometry-editor-body"><div class="geometry-workspace"><div class="geometry-plan"><div class="geometry-drawing"></div><svg class="geometry-hit" aria-label="Editable plan"><g></g></svg></div><p class="geometry-message" role="status"></p></div>'+
+      '<aside class="geometry-inspector"><div id="geToolSettings"></div><div id="geInspector"></div></aside></div>';
+    root.appendChild(dialog);
+    const q=sel=>dialog.querySelector(sel),stage=q('.geometry-plan'),svg=q('.geometry-hit'),hit=svg.querySelector('g'),msg=q('.geometry-message');
+    const setMessage=t=>{msg.textContent=t;};
+    const getList=k=>k==='light'?draft.lights:draft.plan[k];
+    const object=()=>selected?getList(selected.kind)?.[selected.index]:null;
+    const save=before=>{
+      if(JSON.stringify(before)===JSON.stringify(draft))return;
+      undo.push(before);if(undo.length>80)undo.shift();redo=[];
+    };
+    const actionButton=id=>q('[data-ge-action="'+id+'"]');
+    const toolModes={move:'Drag a light, wall, door, room or piece of furniture; select walls or rooms to move their handles.',
+      wall:'Drag from one wall endpoint to the other.',
+      door:'Tap near a wall to place a door. Bind a contact or cover in the inspector.',
+      room:'Drag a rectangle to create a room selection area.',
+      polygon:'Tap the room vertices, then Finish room.',
+      furniture:'Choose a symbol and tap the plan to place it.',
+      light:'Choose or enter an entity, then tap the plan to place it.'};
+    const frame=()=>C.importedPlanFrame(draft.plan);
+    const snap=(p,ends=false)=>{
+      if(!q('#geSnap').checked)return p;
+      if(ends){
+        let best=null,d=18;
+        for(const w of draft.plan.walls)for(const [x,y] of [[w.x1,w.y1],[w.x2,w.y2]]){
+          const z=Math.hypot(p.x-x,p.y-y);if(z<d){d=z;best={x,y};}
+        }
+        if(best)return best;
+      }
+      return {x:Math.round(p.x/10)*10,y:Math.round(p.y/10)*10};
+    };
+    const point=e=>{
+      const matrix=hit.getScreenCTM();
+      if(!matrix)return {x:0,y:0};
+      const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;
+      const v=p.matrixTransform(matrix.inverse());
+      return {x:Math.max(0,Math.min(draft.plan.width,v.x)),y:Math.max(0,Math.min(draft.plan.height,v.y))};
+    };
+    const doorAt=(p,length=80)=>{
+      const w=C.nearestGeometryWall(draft.plan,p.x,p.y,Math.max(30,Math.min(draft.plan.width,draft.plan.height)*.05));
+      if(!w)return null;
+      const l=Math.max(4,Math.min(length,w.len)),t=Math.max(l/2/w.len,Math.min(1-l/2/w.len,w.t));
+      return {x:w.wall.x1+(w.wall.x2-w.wall.x1)*t,y:w.wall.y1+(w.wall.y2-w.wall.y1)*t,length:l,angle:w.angle};
+    };
+    const draw=()=>{
+      const f=frame();stage.style.aspectRatio=f.W+' / '+f.H;
+      svg.setAttribute('viewBox','0 0 '+f.W+' '+f.H);svg.setAttribute('preserveAspectRatio','none');hit.setAttribute('transform',f.transform);
+      q('.geometry-drawing').innerHTML=C.prototype._renderImportedPlan.call({_escapeHtml:esc},draft.plan);
+      const p=draft.plan,active=(k,i)=>selected?.kind===k&&selected?.index===i;
+      const data=(k,i,extra='')=>' data-ge-kind="'+k+'" data-ge-index="'+i+'" '+extra;
+      let html='';
+      p.areas.forEach((a,i)=>{html+='<polygon points="'+a.points.map(v=>v.x+','+v.y).join(' ')+'" fill="'+(active('areas',i)?'rgba(0,160,255,.15)':'transparent')+'" stroke="'+(active('areas',i)?'#03a9f4':'transparent')+'" stroke-width="3"'+data('areas',i)+'/>';});
+      p.walls.forEach((w,i)=>{html+='<line x1="'+w.x1+'" y1="'+w.y1+'" x2="'+w.x2+'" y2="'+w.y2+'" stroke="'+(active('walls',i)?'#03a9f4':'transparent')+'" stroke-width="18" stroke-linecap="round"'+data('walls',i)+'/>';});
+      p.furniture.forEach((v,i)=>{html+='<rect x="'+(-v.w/2)+'" y="'+(-v.h/2)+'" width="'+v.w+'" height="'+v.h+'" transform="translate('+v.x+' '+v.y+') rotate('+v.angle+')" fill="'+(active('furniture',i)?'rgba(0,160,255,.15)':'transparent')+'" stroke="'+(active('furniture',i)?'#03a9f4':'transparent')+'" stroke-width="3"'+data('furniture',i)+'/>';});
+      p.openings.forEach((v,i)=>{html+='<line x1="'+(-v.length/2)+'" y1="0" x2="'+v.length/2+'" y2="0" transform="translate('+v.x+' '+v.y+') rotate('+v.angle+')" stroke="'+(active('openings',i)?'#03a9f4':'rgba(0,160,255,.13)')+'" stroke-width="20" stroke-linecap="round"'+data('openings',i)+'/>';});
+      p.texts.forEach((v,i)=>{html+='<circle cx="'+v.x+'" cy="'+v.y+'" r="14" fill="'+(active('texts',i)?'#03a9f4':'transparent')+'"'+data('texts',i)+'/>';});
+      draft.lights.forEach((v,i)=>{
+        html+='<g'+data('light',i)+'><circle cx="'+v.x+'" cy="'+v.y+'" r="15" fill="'+(active('light',i)?'#03a9f4':'#f7dca7')+'" stroke="#5b5361" stroke-width="2"/><text x="'+v.x+'" y="'+(v.y+29)+'" font-size="13" fill="currentColor" stroke="var(--card-background-color,#fff)" stroke-width="3" paint-order="stroke" text-anchor="middle" pointer-events="none">'+esc(v.id.split('.')[1])+'</text></g>';
+      });
+      const obj=object();
+      if(obj&&selected.kind==='walls'){
+        for(const end of [1,2])html+='<circle cx="'+obj['x'+end]+'" cy="'+obj['y'+end]+'" r="9" fill="#03a9f4" stroke="white" stroke-width="2"'+data('walls',selected.index,'data-ge-handle="'+end+'"')+'/>';
+      }
+      if(obj&&selected.kind==='areas')obj.points.forEach((v,i)=>{html+='<circle cx="'+v.x+'" cy="'+v.y+'" r="8" fill="#03a9f4" stroke="white" stroke-width="2"'+data('areas',selected.index,'data-ge-handle="'+i+'"')+'/>';});
+      if(vertices.length)html+='<polyline points="'+vertices.map(p=>p.x+','+p.y).join(' ')+'" fill="none" stroke="#03a9f4" stroke-width="3"/>'+vertices.map(v=>'<circle cx="'+v.x+'" cy="'+v.y+'" r="6" fill="#03a9f4"/>').join('');
+      if(drag&&drag.draw){
+        const a=drag.start,b=drag.end||a;
+        html+=drag.draw==='wall'?'<line x1="'+a.x+'" y1="'+a.y+'" x2="'+b.x+'" y2="'+b.y+'" stroke="#03a9f4" stroke-width="6" stroke-dasharray="8 4"/>':'<rect x="'+Math.min(a.x,b.x)+'" y="'+Math.min(a.y,b.y)+'" width="'+Math.abs(a.x-b.x)+'" height="'+Math.abs(a.y-b.y)+'" fill="rgba(0,160,255,.15)" stroke="#03a9f4" stroke-width="3"/>';
+      }
+      hit.innerHTML=html;
+      actionButton('undo').disabled=!undo.length;actionButton('redo').disabled=!redo.length;actionButton('delete').disabled=!object();
+      actionButton('finish').hidden=mode!=='polygon';actionButton('finish').disabled=vertices.length<3;
+      dialog.querySelectorAll('[data-ge-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.geMode===mode)));
+    };
+    const input=(key,label,value,type='number')=>'<label>'+label+'<input data-ge-field="'+key+'" type="'+type+'" '+(type==='number'?'step="any" ':'')+'value="'+esc(value)+'"></label>';
+    const select=(key,label,value,options)=>'<label>'+label+'<select data-ge-field="'+key+'">'+options.map(v=>'<option value="'+esc(v)+'" '+(v===value?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>';
+    const entityList=Object.keys(this._hass?.states||{}).filter(id=>/^(light|switch|binary_sensor|cover|input_boolean|scene)\./.test(id)).sort();
+    const inspector=()=>{
+      const obj=object();let html='<strong>'+({walls:'Wall',openings:'Door / opening',areas:'Room',furniture:'Furniture',light:'Light',texts:'Label'}[selected?.kind]||'No object selected')+'</strong>';
+      if(obj){
+        const k=selected.kind;
+        if(k==='walls')html+=input('x1','Start X',obj.x1)+input('y1','Start Y',obj.y1)+input('x2','End X',obj.x2)+input('y2','End Y',obj.y2)+input('thickness','Thickness',obj.thickness||8)+select('kind','Type',obj.kind||'wall',['wall','railing'])+'<label><input type="checkbox" data-ge-field="divider" '+(obj.divider?'checked':'')+'> Divider</label>';
+        if(k==='areas')html+=input('name','Room name',obj.name,'text')+input('color','Fill colour',obj.color||'','text')+input('opacity','Opacity (0–1)',obj.opacity??.1);
+        if(k==='openings')html+=select('type','Opening type',obj.type,['door','window','passage','skylight'])+select('motion','Motion',obj.motion||'swing',['swing','slide','roll','fixed'])+input('length','Width',obj.length)+input('angle','Angle',obj.angle)+
+          '<label>Door contact / cover<input type="text" list="geDoorEntities" data-ge-field="entity" value="'+esc(obj.entity)+'" placeholder="binary_sensor.door"></label><datalist id="geDoorEntities">'+entityList.filter(id=>/^(binary_sensor|cover)\./.test(id)).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist>'+
+          ['invert','flipH','flipV'].map(key=>'<label><input type="checkbox" data-ge-field="'+key+'" '+(obj[key]?'checked':'')+'> '+({invert:'Invert sensor',flipH:'Mirror hinge',flipV:'Mirror swing'}[key])+'</label>').join('');
+        if(k==='furniture')html+=select('type','Symbol',obj.type,[...new Set([obj.type,...Object.keys(C.EASY_FLOORPLAN_SYMBOLS),...Object.keys(draft.plan.symbols||{})])].sort())+input('w','Width',obj.w)+input('h','Depth',obj.h)+input('angle','Angle',obj.angle)+input('color','Colour',obj.color||'','text')+select('hand','Mirror',obj.hand||'right',['right','left']);
+        if(k==='light')html+='<span>'+esc(obj.id)+'</span>'+input('x','X',obj.x)+input('y','Y',obj.y);
+        if(k==='texts')html+=input('text','Text',obj.text,'text')+input('size','Size',obj.size)+input('angle','Angle',obj.angle)+input('color','Colour',obj.color||'','text');
+      }
+      q('#geInspector').innerHTML=html;
+      q('#geInspector').querySelectorAll('[data-ge-field]').forEach(el=>el.addEventListener('change',()=>{
+        const item=object(),key=el.dataset.geField;if(!item)return;
+        const before=clone(draft);
+        let val=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value.trim();
+        if(typeof val==='number'){
+          if(!Number.isFinite(val))return;
+          if(['w','h','length','thickness','size'].includes(key))val=Math.max(1,Math.min(100000,val));
+          if(key==='opacity')val=Math.max(0,Math.min(1,val));
+        }
+        if(key==='entity'&&val&&!/^(binary_sensor|cover)\.[a-z0-9_]+$/.test(val)){setMessage('Use a binary_sensor or cover entity ID.');inspector();return;}
+        if(key==='color'&&val&&!/^(#[0-9a-f]{3,8}|[a-z]{1,24}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%+-]+\))$/i.test(val)){setMessage('Use a hex or ordinary CSS colour.');inspector();return;}
+        item[key]=val||((key==='entity'||key==='color')?undefined:val);
+        if(selected.kind==='openings'&&['entity','type','motion','invert'].includes(key))item.open=item.type==='passage'||(item.type==='door'&&item.motion==='swing'&&!item.entity&&!item.invert);
+        save(before);draw();inspector();
+      }));
+    };
+    const settings=()=>{
+      q('#geToolSettings').innerHTML=mode==='furniture'?'<label>New symbol<select id="geFurniture">'+[...new Set([...Object.keys(C.EASY_FLOORPLAN_SYMBOLS),...Object.keys(draft.plan.symbols||{})])].sort().map(v=>'<option '+(v==='sofa'?'selected':'')+' value="'+esc(v)+'">'+esc(v)+'</option>').join('')+'</select></label>':
+        mode==='light'?'<label>Light entity<input id="geLight" list="geLightEntities" placeholder="light.living_room"></label><datalist id="geLightEntities">'+entityList.filter(id=>/^light\./.test(id)).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist>':'';
+      setMessage(toolModes[mode]);draw();inspector();
+    };
+    const finishRoom=()=>{
+      if(vertices.length<3)return;const before=clone(draft);
+      draft.plan.areas.push({points:clone(vertices),name:'Room',showName:true,labelSize:16,opacity:.1,borderWidth:1});
+      selected={kind:'areas',index:draft.plan.areas.length-1};vertices=[];save(before);draw();inspector();
+    };
+    const addAt=p=>{
+      const before=clone(draft);
+      if(mode==='door'){
+        const at=doorAt(p);if(!at){setMessage('Tap closer to a wall.');return;}
+        draft.plan.openings.push({...at,type:'door',motion:'swing',open:true,flipH:false,flipV:false,invert:false});
+        selected={kind:'openings',index:draft.plan.openings.length-1};
+      }else if(mode==='furniture'){
+        const type=q('#geFurniture').value;draft.plan.furniture.push({...p,type,w:100,h:65,angle:0});selected={kind:'furniture',index:draft.plan.furniture.length-1};
+      }else if(mode==='light'){
+        const id=q('#geLight').value.trim();if(!/^light\.[a-z0-9_]+$/.test(id)){setMessage('Choose or enter a light entity ID first.');return;}
+        let index=draft.lights.findIndex(v=>v.id===id);
+        if(index<0){index=draft.lights.length;draft.lights.push({id,...p});}else Object.assign(draft.lights[index],p);
+        selected={kind:'light',index};
+      }
+      save(before);draw();inspector();
+    };
+    svg.addEventListener('pointerdown',e=>{
+      if(e.button!==0||drag)return;e.preventDefault();
+      const p=point(e),at=snap(p,mode==='wall');
+      if(mode==='polygon'){vertices.push(at);draw();return;}
+      if(['door','furniture','light'].includes(mode)){addAt(at);return;}
+      if(mode==='wall'||mode==='room'){
+        drag={id:e.pointerId,draw:mode,start:at,end:at,before:clone(draft)};svg.setPointerCapture(e.pointerId);draw();return;
+      }
+      const target=e.target.closest('[data-ge-kind]');
+      if(!target){selected=null;draw();inspector();return;}
+      selected={kind:target.dataset.geKind,index:Number(target.dataset.geIndex)};
+      const obj=object();if(!obj)return;
+      drag={id:e.pointerId,start:p,before:clone(draft),original:clone(obj),handle:target.dataset.geHandle};
+      svg.setPointerCapture(e.pointerId);draw();inspector();
+    });
+    svg.addEventListener('pointermove',e=>{
+      if(!drag||drag.id!==e.pointerId)return;e.preventDefault();
+      const p=point(e);
+      if(drag.draw){drag.end=snap(p,drag.draw==='wall');draw();return;}
+      const o=object(),v=drag.original;if(!o)return;
+      const dx=p.x-drag.start.x,dy=p.y-drag.start.y;
+      if(selected.kind==='walls'){
+        if(drag.handle!==undefined){const n=drag.handle,at=snap({x:v['x'+n]+dx,y:v['y'+n]+dy},true);o['x'+n]=at.x;o['y'+n]=at.y;}
+        else{const a=snap({x:v.x1+dx,y:v.y1+dy});o.x1=a.x;o.y1=a.y;o.x2=v.x2+a.x-v.x1;o.y2=v.y2+a.y-v.y1;}
+      }else if(selected.kind==='areas'){
+        if(drag.handle!==undefined){const i=Number(drag.handle);o.points=clone(v.points);o.points[i]=snap({x:v.points[i].x+dx,y:v.points[i].y+dy});}
+        else o.points=v.points.map(t=>({x:t.x+dx,y:t.y+dy}));
+      }else{
+        const at=snap({x:v.x+dx,y:v.y+dy});
+        if(selected.kind==='openings'){const placement=doorAt(at,v.length);Object.assign(o,placement||at);}
+        else Object.assign(o,at);
+      }
+      draw();
+    });
+    const end=(e,cancel=false)=>{
+      if(!drag||drag.id!==e.pointerId)return;
+      const d=drag;drag=null;
+      if(cancel)draft=d.before;
+      else if(d.draw){
+        const a=d.start,b=d.end;
+        if(d.draw==='wall'&&Math.hypot(a.x-b.x,a.y-b.y)>1){draft.plan.walls.push({x1:a.x,y1:a.y,x2:b.x,y2:b.y,kind:'wall'});selected={kind:'walls',index:draft.plan.walls.length-1};}
+        if(d.draw==='room'&&Math.abs(a.x-b.x)>1&&Math.abs(a.y-b.y)>1){draft.plan.areas.push({name:'Room',points:[a,{x:b.x,y:a.y},b,{x:a.x,y:b.y}],showName:true,labelSize:16,opacity:.1,borderWidth:1});selected={kind:'areas',index:draft.plan.areas.length-1};}
+      }
+      if(!cancel)save(d.before);
+      try{svg.releasePointerCapture(e.pointerId)}catch(_){}
+      draw();inspector();
+    };
+    svg.addEventListener('pointerup',e=>end(e));svg.addEventListener('pointercancel',e=>end(e,true));svg.addEventListener('lostpointercapture',e=>end(e,true));
+    dialog.querySelectorAll('[data-ge-mode]').forEach(b=>b.addEventListener('click',()=>{mode=b.dataset.geMode;vertices=[];selected=null;settings();}));
+    const run=action=>{
+      if(action==='cancel'){dialog.close();return;}
+      if(action==='apply'){
+        try{this._config=C.geometryEditorConfig(draft,this._config);dialog.close();this._fireConfigChanged();this._render();}
+        catch(err){setMessage(String(err.message||err));}
+        return;
+      }
+      if(action==='finish'){finishRoom();return;}
+      if(action==='undo'&&undo.length){redo.push(clone(draft));draft=undo.pop();selected=null;vertices=[];}
+      if(action==='redo'&&redo.length){undo.push(clone(draft));draft=redo.pop();selected=null;vertices=[];}
+      if(action==='delete'&&object()){const before=clone(draft);getList(selected.kind).splice(selected.index,1);selected=null;save(before);}
+      draw();inspector();
+    };
+    dialog.querySelectorAll('[data-ge-action]').forEach(b=>b.addEventListener('click',()=>run(b.dataset.geAction)));
+    dialog.addEventListener('keydown',e=>{
+      e.stopPropagation();
+      if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();run(e.shiftKey?'redo':'undo');}
+      else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='y'){e.preventDefault();run('redo');}
+      else if(e.key==='Delete'){e.preventDefault();run('delete');}
+    });
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    settings();dialog.showModal();
+  }
+
   _attachEasyFloorplanImporter() {
     const root=this.shadowRoot, byId=id=>root.getElementById(id);
     const dashboard=byId('efpDashboard'),cards=byId('efpCard'),floors=byId('efpFloor'),status=byId('efpStatus'),apply=byId('efpApply');
@@ -12147,6 +12467,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
   _attachEditorListeners() {
     const root = this.shadowRoot;
     this._attachEasyFloorplanImporter();
+    root.getElementById('openGeometryEditor')?.addEventListener('click',()=>this._openGeometryEditor());
 
     // Section collapse
     root.querySelectorAll('.section-header').forEach(h => {

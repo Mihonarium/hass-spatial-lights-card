@@ -1095,6 +1095,7 @@ class SpatialLightColorCard extends HTMLElement {
       show_matching_scenes: config.show_matching_scenes === true || (config.show_matching_scenes == null && config.show_save_scene === true),
       shuffle_colors: config.shuffle_colors === true,
       scene_members: this._normalizeSceneMembers(config.scene_members),
+      scene_previews: SpatialLightColorCard.normalizeScenePreviews(config.scene_previews),
 
       // Effect presets (array of {effect, icon?} shown as icon circles next to color presets)
       effect_presets: Array.isArray(config.effect_presets)
@@ -3852,6 +3853,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   /** ---------- Rendering ---------- */
   _renderAll() {
+    this._closeSceneDialog();
     // Releases any in-flight pointer capture, drag/long-press timers, and
     // commits any pending slider value before the shadow DOM is rebuilt
     // (otherwise the gesture's listeners are attached to elements we're about
@@ -4625,27 +4627,55 @@ class SpatialLightColorCard extends HTMLElement {
         display: flex; align-items: center; gap: 6px; min-width: 0;
       }
       .preset-bank { display: contents; }
-      .group-preset-area { grid-column: 1 / -1; grid-row: 3; min-width: 0; order: 4; flex: 1 1 100%; }
-      @media (max-width: 768px) { .controls-below.mobile-centered .group-preset-area { grid-row: auto; } }
-      .group-preset-area[hidden] { display: none !important; }
-      .group-preset-heading { color: var(--text-secondary); font-size: 11px; margin-bottom: 6px; }
-      .group-preset-list { display: flex; flex-wrap: wrap; gap: 6px; }
-      .group-preset-button {
-        display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-        padding: 6px 10px; min-height: 44px; max-width: 100%; overflow-wrap: anywhere;
-        font: inherit; font-size: 12px; color: var(--text-primary); background: var(--surface-tertiary);
-        border: 1px solid var(--border-medium); border-radius: 8px; cursor: pointer;
-      }
-      .group-preset-button:disabled { opacity: .45; cursor: not-allowed; }
-      .group-preset-button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
-      .group-preset-dots { display: inline-flex; gap: 2px; }
-      .group-preset-dot { display: inline-block; width: 13px; height: 13px; border-radius: 50%; border: 1px solid var(--border-medium); }
-      .group-preset-dot.off { background: transparent; border-style: dashed; }
-      .matching-scene-section:not(:first-child), .shuffle-section:not(:first-child) { margin-top: 10px; }
-      .matching-scene-coverage { font-size: 10px; color: var(--text-secondary); }
-      .matching-scene-list { max-height: 120px; overflow-y: auto; }
-      .shuffle-color-button { flex-direction: row; gap: 6px; min-height: 36px; }
-      .shuffle-color-button svg { width: 18px; height: 18px; }
+      .group-preset-area { grid-column:1/-1; grid-row:3; order:4; flex:1 1 100%; min-width:0; width:100%; contain:inline-size; display:flex; flex-direction:column; gap:8px; border-top:1px solid var(--border-subtle); padding-top:9px; }
+      @media (max-width:768px) { .controls-below.mobile-centered .group-preset-area { grid-row:auto; } }
+      .group-preset-area[hidden],.group-preset-area [hidden] { display:none!important; }
+      .scene-strip-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:2px 10px; }
+      .scene-strip-title { color:var(--text-primary); font-size:13px; font-weight:600; letter-spacing:-.01em; }
+      .scene-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:5px; margin-left:auto; }
+      .scene-tool,.group-preset-button { display:inline-flex; flex-direction:row; align-items:center; justify-content:center; gap:5px; padding:5px 9px; min-height:36px; max-width:100%; font:inherit; font-size:12px; font-weight:500; color:var(--text-primary); background:transparent; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer; overflow-wrap:anywhere; transition:background var(--transition-fast),border-color var(--transition-fast); }
+      .scene-tool-save { background:var(--surface-tertiary); border-color:var(--border-medium); }
+      .scene-tool svg { width:17px; height:17px; flex-shrink:0; }
+      .scene-rail { display:flex; align-items:stretch; gap:8px; overflow-x:auto; overflow-y:hidden; min-width:0; width:100%; padding:2px 2px 6px; scroll-snap-type:x proximity; scrollbar-width:thin; overscroll-behavior-x:contain; touch-action:pan-x; }
+      .scene-tile { position:relative; display:flex; flex-direction:column; align-items:stretch; text-align:left; gap:3px; flex:0 0 124px; width:124px; min-width:0; padding:5px 5px 7px; scroll-snap-align:start; font:inherit; color:var(--text-primary); background:var(--surface-tertiary); border:1px solid var(--border-subtle); border-radius:10px; cursor:pointer; transition:background var(--transition-fast),border-color var(--transition-fast); }
+      .scene-tile-art { display:block; position:relative; width:100%; min-width:0; }
+      .scene-swatch { position:relative; display:flex; align-items:stretch; height:36px; width:100%; border-radius:6px; overflow:hidden; background:var(--surface-primary); box-shadow:inset 0 0 0 1px var(--border-subtle); }
+      .scene-band { display:block; min-width:3px; height:100%; }
+      .scene-band-off { background:repeating-linear-gradient(135deg,#30343c 0px,#30343c 5px,#24272e 5px,#24272e 10px); }
+      .scene-band-unknown { background:repeating-linear-gradient(135deg,var(--surface-elevated) 0px,var(--surface-elevated) 5px,var(--surface-secondary) 5px,var(--surface-secondary) 10px); }
+      .scene-off-label { position:absolute; inset:0; display:grid; place-items:center; font-size:11px; color:#e6e6e6; }
+      .scene-swatch-unavailable { align-items:center; justify-content:center; gap:5px; font-size:10px; color:var(--text-secondary); background:var(--surface-secondary); }
+      .scene-swatch-unavailable svg { width:18px; height:18px; flex-shrink:0; }
+      .scene-tile-name { display:block; padding:1px 3px 0; font-size:12px; font-weight:600; line-height:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .scene-tile-detail { display:block; padding:0 3px; color:var(--text-secondary); font-size:10px; line-height:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .scene-feedback { position:absolute; top:4px; right:4px; width:18px; height:18px; border-radius:50%; display:grid; place-items:center; background:#15261f; color:#dcfce7; font-size:13px; font-weight:700; box-shadow:0 0 0 1px #ffffff50; }
+      .scene-spinner { border:2px solid #ffffff55; border-top-color:white; animation:scene-spin .7s linear infinite; }
+      @keyframes scene-spin { to{ transform:rotate(360deg); } }
+      .scene-scripts { display:flex; flex-wrap:wrap; gap:6px; }
+      .scene-tool:disabled,.group-preset-button:disabled,.scene-tile:disabled { opacity:.45; cursor:not-allowed; }
+      .scene-tile[aria-busy="true"] { cursor:progress; }
+      .scene-tile:not(:disabled):hover,.scene-tool:not(:disabled):hover,.group-preset-button:not(:disabled):hover { background:var(--surface-elevated); border-color:var(--border-medium); }
+      .scene-tile:focus-visible,.scene-tool:focus-visible,.group-preset-button:focus-visible,.scene-rail:focus-visible { outline:2px solid var(--accent-primary); outline-offset:1px; }
+      .scene-tile:not(:disabled):active,.scene-tool:not(:disabled):active { border-color:var(--accent-primary); }
+      .controls-floating { max-width:calc(100% - 16px); max-height:calc(100% - 12px); overflow:auto; }
+      .controls-floating .slider-group { min-width:min(240px,100%); }
+      @media (pointer:coarse) { .scene-tool,.group-preset-button { min-height:44px; } }
+      @media (prefers-reduced-motion:reduce) { .scene-spinner { animation:none; } }
+      .scene-modal { box-sizing:border-box; margin:auto; width:min(420px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; padding:20px; color:var(--text-primary); background:var(--surface-primary); border:1px solid var(--border-medium); border-radius:16px; box-shadow:0 20px 60px #0005; font:inherit; }
+      .scene-modal::backdrop { background:rgba(0,0,0,.52); }
+      .scene-modal-form { display:flex; flex-direction:column; gap:12px; margin:0; }
+      .scene-modal-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+      .scene-modal-heading h3 { margin:0; font-size:19px; line-height:1.35; font-weight:650; }
+      .scene-modal .scene-swatch { height:56px; border-radius:10px; }
+      .scene-modal p { margin:0; font-size:13px; line-height:1.55; color:var(--text-secondary); }
+      .scene-modal label { font-size:12px; font-weight:600; }
+      .scene-modal input { width:100%; box-sizing:border-box; min-height:44px; border:1px solid var(--border-medium); border-radius:8px; background:var(--surface-secondary); color:inherit; padding:10px 12px; font:inherit; }
+      .scene-modal input:focus-visible { outline:2px solid var(--accent-primary); outline-offset:1px; }
+      .scene-modal-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:4px; }
+      .scene-modal-actions button,.scene-modal-close { color:inherit; background:var(--surface-tertiary); border:1px solid var(--border-medium); border-radius:9px; min-height:44px; padding:8px 14px; font:inherit; cursor:pointer; }
+      .scene-modal-close { width:36px; min-height:36px; padding:0; font-size:22px; background:transparent; border:0; }
+      .scene-modal-actions .scene-primary { background:var(--accent-primary); color:var(--surface-primary); border-color:transparent; font-weight:600; }
+      .scene-modal-actions button:disabled { opacity:.45; cursor:not-allowed; }
       .presets-area {
         display: flex; flex-wrap: wrap; gap: 0; align-items: center; min-width: 0;
         margin-left: -4px; /* Align visual preset circles with slider left edge */
@@ -5985,6 +6015,8 @@ class SpatialLightColorCard extends HTMLElement {
     if(this._hass&&this._els?.canvas)this._queueHassVisualUpdate(true);
   }
   disconnectedCallback() {
+    this._closeSceneDialog();
+    if(this._scenePreviewRaf!=null)cancelAnimationFrame(this._scenePreviewRaf);this._scenePreviewRaf=null;
     this._cancelHassVisualUpdate();
     this._disposeSharedBackend();
     this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
@@ -6260,10 +6292,10 @@ class SpatialLightColorCard extends HTMLElement {
       groupPresetArea.addEventListener('pointerdown', e => e.stopPropagation());
       groupPresetArea.addEventListener('click', e => {
         const button = e.target.closest('button');
-        if (!button || button.disabled) return;
+        if (!button || button.disabled || button.getAttribute('aria-disabled')==='true') return;
         e.stopPropagation();
-        if (button.dataset.groupPreset !== undefined) this._applyGroupPreset(Number(button.dataset.groupPreset));
-        else if (button.dataset.matchingScene) this._activateMatchingScene(button.dataset.matchingScene);
+        if (button.dataset.groupPreset !== undefined) this._applySceneTile('preset:'+button.dataset.groupPreset,()=>this._applyGroupPreset(Number(button.dataset.groupPreset)));
+        else if (button.dataset.matchingScene) this._applySceneTile('scene:'+button.dataset.matchingScene,()=>this._activateMatchingScene(button.dataset.matchingScene));
         else if (button.hasAttribute('data-shuffle-colors')) this._shuffleSelectedColors();
         else if(button.hasAttribute('data-save-light-scene'))this._saveSelectionScene();
         else if(button.dataset.selectionScript!==undefined)this._runSelectionScript(Number(button.dataset.selectionScript));
@@ -6410,6 +6442,7 @@ class SpatialLightColorCard extends HTMLElement {
     // the previous `shadowRoot.contains(active)` check missed elements inside
     // the shadow root because `document.activeElement` returns the host.
     const path = (typeof e.composedPath === 'function') ? e.composedPath() : [];
+    if(path.some(el=>el?.classList?.contains('scene-modal'))||this.shadowRoot?.querySelector('.scene-modal[open]'))return;
     const isOurCard = path.includes(this);
     // The real focused element is the event's deep target (composedPath()[0]).
     // document.activeElement only reports the shadow HOST, so inputs inside
@@ -8331,6 +8364,17 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
 
+  static normalizeScenePreviews(raw) {
+    const out={};
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))return out;
+    for(const [id,colors] of Object.entries(raw).slice(0,500)){
+      if(!/^scene\.[a-z0-9_]+$/.test(id)||!Array.isArray(colors))continue;
+      const valid=colors.slice(0,12).filter(c=>typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c)).map(c=>c.toLowerCase());
+      if(valid.length)out[id]=valid;
+    }
+    return out;
+  }
+
   _normalizeSceneMembers(raw) {
     const clean = {};
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
@@ -8405,7 +8449,7 @@ class SpatialLightColorCard extends HTMLElement {
     for(const id in states){
       const a=states[id]?.attributes||{},reg=registry?.[id];
       if(id.startsWith('scene.')){
-        sceneIds.push(id);parts.push([id,a.entity_id,a.name,a.friendly_name,states[id].state==='unavailable',reg?.platform,reg?.device_id]);
+        sceneIds.push(id);parts.push([id,a.entity_id,a.id,a.name,a.friendly_name,states[id].state==='unavailable',reg?.platform,reg?.device_id]);
       }else if(id.startsWith('light.')){
         const members=this._knownLightGroupMembers(id);
         parts.push([id,members,!!a.is_hue_group,a.is_hue_group?reg?.device_id:null,a.is_hue_group?reg?.platform:null]);
@@ -8443,15 +8487,164 @@ class SpatialLightColorCard extends HTMLElement {
     return matches;
   }
 
+  // Previews describe stored states, never the current lights or a guessed
+  // palette based on a scene's name. Native colors are approximate swatches.
+  _sceneStateSwatch(raw) {
+    const v=typeof raw==='string'||typeof raw==='boolean'?{state:raw}:raw;
+    if(!v||typeof v!=='object')return {kind:'unknown'};
+    if(v.state==='off'||v.state===false)return {kind:'off'};
+    if(v.state!=='on'&&v.state!==true)return {kind:'unknown'};
+    const valid=(a,n,max=255)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isFinite(x)&&x>=0&&x<=max);
+    const clamp=x=>Math.max(0,Math.min(255,Math.round(x)));
+    let rgb=null;
+    const kelvin=Number(v.color_temp_kelvin??v.kelvin??(v.color_temp>0?1000000/v.color_temp:NaN));
+    if(v.color_mode==='color_temp'&&kelvin>0)rgb=this._kelvinToRgb(kelvin);
+    else if(valid(v.rgb_color,3))rgb=v.rgb_color;
+    else if(valid(v.rgbw_color,4)||valid(v.rgbww_color,5)){
+      const a=v.rgbw_color||v.rgbww_color;
+      const white=a.length===4?a[3]:Math.max(a[3],a[4]);
+      const w=a.length===4?[255,255,255]:this._kelvinToRgb(2700+3800*(a[4]/Math.max(1,a[3]+a[4])));
+      rgb=a.slice(0,3).map((c,i)=>clamp(c+white*w[i]/255));
+    }else if(valid(v.hs_color,2,360)&&v.hs_color[1]<=100){
+      const [h,s]=v.hs_color, sat=s/100,c=sat,x=c*(1-Math.abs((h/60)%2-1)),m=1-c;
+      rgb=([[c,x,0],[x,c,0],[0,c,x],[0,x,c],[x,0,c],[c,0,x]][Math.floor(h/60)%6]).map(a=>clamp((a+m)*255));
+    }else if(valid(v.xy_color,2,1)&&v.xy_color[1]>.0001){
+      const [x,y]=v.xy_color,X=x/y,Z=(1-x-y)/y;
+      let c=[1.656492*X-.354851-.255038*Z,-.707196*X+1.655397+.036152*Z,.051713*X-.121364+1.011530*Z].map(v=>Math.max(0,v));
+      const max=Math.max(1,...c);rgb=c.map(v=>{v/=max;return clamp(255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055));});
+    }else if(kelvin>0)rgb=this._kelvinToRgb(kelvin);
+    if(!rgb)return {kind:'unknown'};
+    const brightness=Number.isFinite(v.brightness)?Math.max(0,Math.min(1,v.brightness/255)):1;
+    if(brightness===0)return {kind:'off'};
+    // Preview brightness without making dim saturated colors illegible.
+    const scale=.30+.70*Math.sqrt(brightness);
+    return {kind:'color',rgb:rgb.map(c=>clamp(c*scale))};
+  }
+
+  _scenePalette(entities) {
+    if(!entities||typeof entities!=='object'||Array.isArray(entities))return [];
+    const bins=new Map();
+    for(const [id,state] of Object.entries(entities)){
+      if(!id.startsWith('light.'))continue;
+      const swatch=this._sceneStateSwatch(state);
+      const key=swatch.kind==='color'?'c:'+swatch.rgb.map(c=>Math.round(c/24)).join(','):swatch.kind;
+      const entry=bins.get(key);
+      if(entry)entry.count++;else bins.set(key,{...swatch,count:1});
+    }
+    const color=[...bins.values()].filter(s=>s.kind==='color').sort((a,b)=>b.count-a.count);
+    // Preserve off/unknown markers even in a very diverse scene.
+    const result=color.slice(0,Math.max(1,8-(bins.has('off')?1:0)-(bins.has('unknown')?1:0)));
+    if(color.length>result.length)for(const omitted of color.slice(result.length)){
+      let best=result[0],d=Infinity;
+      for(const c of result){const q=c.rgb.reduce((n,v,i)=>n+(v-omitted.rgb[i])**2,0);if(q<d){best=c;d=q;}}
+      best.count+=omitted.count;
+    }
+    const hue=rgb=>Math.atan2(Math.sqrt(3)*(rgb[1]-rgb[2]),2*rgb[0]-rgb[1]-rgb[2]);
+    result.sort((a,b)=>hue(a.rgb)-hue(b.rgb));
+    for(const key of ['unknown','off'])if(bins.has(key))result.push(bins.get(key));
+    return result;
+  }
+
+  _scenePaletteHtml(palette,source='') {
+    const esc=v=>this._escapeHtml(v);
+    if(!palette?.length)return '<span class="scene-swatch scene-swatch-unavailable" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="16" height="16" rx="5"/><path d="M8 12h8M12 8v8" opacity=".55"/></svg><span>No preview</span></span>';
+    const allOff=palette.every(p=>p.kind==='off');
+    return '<span class="scene-swatch" data-palette-source="'+esc(source)+'" aria-hidden="true">'+palette.map(p=>{
+      const style='flex:'+Math.max(1,Math.min(10000,Number(p.count)||1))+' 1 0;'+(p.kind==='color'?'background:rgb('+p.rgb.map(v=>Math.max(0,Math.min(255,Math.round(v)))).join(',')+');':'');
+      return '<i class="scene-band '+(p.kind==='off'?'scene-band-off':p.kind==='unknown'?'scene-band-unknown':'')+'" style="'+style+'"></i>';
+    }).join('')+(allOff?'<span class="scene-off-label">All off</span>':'')+'</span>';
+  }
+
+  _scenePreviewScope() {
+    return String(this._hass?.user?.id||'')+'|'+String(this._hass?.user?.is_admin===true);
+  }
+
+  _scenePreviewId(id) {
+    const v=this._hass?.states?.[id]?.attributes?.id;
+    // HA exposes its editable scene's unique config ID separately from
+    // the scene entity ID. Never construct IDs from names or entity slugs.
+    return (typeof v==='string'||typeof v==='number')&&String(v).length>0&&String(v).length<=256?String(v):null;
+  }
+
+  _scenePreview(id) {
+    const custom=this._config.scene_previews?.[id];
+    if(custom?.length)return {palette:custom.map(c=>({kind:'color',rgb:[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),count:1})),source:'Custom preview'};
+    const configId=this._scenePreviewId(id);
+    if(!configId||this._hass?.user?.is_admin!==true||this._scenePreviewCacheScope!==this._scenePreviewScope())return null;
+    const entry=this._scenePreviewCache?.get(configId);
+    return entry?.palette?.length?{palette:entry.palette,source:'Stored scene colors'}:null;
+  }
+
+  _scheduleScenePreviews() {
+    if(this._scenePreviewRaf!=null||typeof requestAnimationFrame!=='function'||!this.isConnected)return;
+    this._scenePreviewRaf=requestAnimationFrame(()=>{this._scenePreviewRaf=null;this._loadVisibleScenePreviews();});
+  }
+
+  _loadVisibleScenePreviews() {
+    if(this._hass?.user?.is_admin!==true||typeof this._hass.callApi!=='function'||!this.isConnected)return;
+    const scope=this._scenePreviewScope();
+    if(this._scenePreviewCacheScope!==scope){
+      this._scenePreviewCacheScope=scope;this._scenePreviewCache=new Map();
+      this._scenePreviewInFlight=new Set();
+    }
+    const cache=this._scenePreviewCache,inFlight=this._scenePreviewInFlight,rail=this.shadowRoot?.querySelector('.scene-rail');
+    if(!rail||!rail.clientWidth)return;
+    const rect=rail.getBoundingClientRect(),now=Date.now();
+    for(const tile of rail.querySelectorAll('[data-matching-scene]')){
+      if(inFlight.size>=3)break;
+      const b=tile.getBoundingClientRect();
+      if(b.right<rect.left-150||b.left>rect.right+160)continue;
+      const id=tile.dataset.matchingScene,configId=this._scenePreviewId(id);
+      if(!configId||this._config.scene_previews?.[id]?.length||inFlight.has(configId)||(cache.get(configId)?.expires||0)>now)continue;
+      inFlight.add(configId);
+      const hass=this._hass;
+      // GET only, no scene activation or external traffic to guess palettes.
+      Promise.resolve().then(()=>hass.callApi('GET','config/scene/config/'+encodeURIComponent(configId))).then(raw=>{
+        const palette=this._scenePalette(raw?.entities);
+        cache.set(configId,{palette,expires:Date.now()+5*60*1000});
+      },()=>cache.set(configId,{palette:[],expires:Date.now()+10*60*1000})).catch(()=>cache.set(configId,{palette:[],expires:Date.now()+10*60*1000})).finally(()=>{
+        inFlight.delete(configId);
+        while(cache.size>160)cache.delete(cache.keys().next().value);
+        if(this.isConnected&&this._scenePreviewCache===cache&&this._scenePreviewScope()===scope){this._refreshGroupPresets();this._scheduleScenePreviews();}
+      });
+    }
+  }
+
+  _rememberSavedScenePreview(configId,entities) {
+    if(this._scenePreviewCacheScope!==this._scenePreviewScope()){
+      this._scenePreviewCacheScope=this._scenePreviewScope();this._scenePreviewCache=new Map();this._scenePreviewInFlight=new Set();
+    }
+    this._scenePreviewCache.set(String(configId),{palette:this._scenePalette(entities),expires:Date.now()+5*60*1000});
+    while(this._scenePreviewCache.size>160)this._scenePreviewCache.delete(this._scenePreviewCache.keys().next().value);
+  }
+
+  _sceneTile({key,attrs,name,detail,available,preview}) {
+    const esc=v=>this._escapeHtml(v),feedback=this._sceneFeedback?.get(key),busy=feedback==='busy',done=feedback==='done';
+    const palette=preview?.palette||[],source=preview?.source||'Color preview unavailable';
+    const title=name+' · '+detail+' · '+source+(available?'':' · Unavailable');
+    return '<button type="button" class="scene-tile" data-scene-key="'+esc(key)+'" '+attrs+' '+(!available?'disabled ':'')+(busy?'aria-busy="true" aria-disabled="true" ':'')+'title="'+esc(title)+'" aria-label="'+esc(title)+'">'+
+      '<span class="scene-tile-art">'+this._scenePaletteHtml(palette,source)+(busy?'<span class="scene-feedback scene-spinner" aria-hidden="true"></span>':done?'<span class="scene-feedback" aria-hidden="true">✓</span>':'')+'</span>'+
+      '<span class="scene-tile-name">'+esc(name)+'</span><span class="scene-tile-detail">'+esc(detail)+'</span></button>';
+  }
+
   _renderMatchingSceneContent() {
-    const matches = this._getMatchingScenes();
-    if (!matches.length) return '';
-    const items = matches.map(m => {
-      const name = this._escapeHtml(m.name);
-      const coverage = m.exact ? '' : '<span class="matching-scene-coverage">'+m.count+' of '+m.selectedCount+' lights</span>';
-      return '<button type="button" class="group-preset-button" data-matching-scene="'+this._escapeHtml(m.id)+'" '+(m.available?'':'disabled')+' title="'+name+' — '+m.count+' of '+m.selectedCount+' selected lights"><span>'+name+'</span>'+coverage+'</button>';
-    }).join('');
-    return '<div class="matching-scene-section"><div class="group-preset-heading">Scenes for selected lights</div><div class="group-preset-list matching-scene-list">'+items+'</div></div>';
+    return this._getMatchingScenes().map(m=>this._sceneTile({key:'scene:'+m.id,attrs:'data-matching-scene="'+this._escapeHtml(m.id)+'"',name:m.name,
+      detail:m.exact?(m.count===1?'1 light':m.count+' lights'):m.count+' of '+m.selectedCount+' lights',available:m.available,preview:this._scenePreview(m.id)})).join('');
+  }
+
+  async _applySceneTile(key,apply) {
+    this._sceneFeedback ||= new Map();
+    if(this._sceneFeedback.get(key)==='busy')return false;
+    this._sceneFeedback.set(key,'busy');this._refreshGroupPresets();
+    let ok=false;
+    try{ok=await apply();return ok;}
+    finally{
+      if(ok){
+        this._sceneFeedback.set(key,'done');
+        setTimeout(()=>{if(this._sceneFeedback?.get(key)==='done'){this._sceneFeedback.delete(key);if(this.isConnected)this._refreshGroupPresets();}},1600);
+      }else this._sceneFeedback.delete(key);
+      if(this.isConnected)this._refreshGroupPresets();
+    }
   }
 
   async _activateMatchingScene(id) {
@@ -8541,7 +8734,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _renderShuffleContent() {
     if (!this._config.shuffle_colors || !this._canShuffleSelectedColors()) return '';
-    return '<div class="shuffle-section"><button type="button" class="group-preset-button shuffle-color-button" data-shuffle-colors '+(this._colorShuffleBusy?'disabled':'')+' title="Redistribute current colors among selected, lit, compatible lights; keep brightness and power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3c5 0 7 10 12 10h3M17 13l4 4-4 4M3 17h3c2 0 3-2 4-4M14 9c1-1 2-2 4-2h3M17 3l4 4-4 4"/></svg><span>Shuffle colors</span></button></div>';
+    return '<button type="button" class="scene-tool shuffle-color-button" data-shuffle-colors '+(this._colorShuffleBusy?'disabled':'')+' title="Redistribute current colors among selected, lit, compatible lights; keep brightness and power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3c5 0 7 10 12 10h3M17 13l4 4-4 4M3 17h3c2 0 3-2 4-4M14 9c1-1 2-2 4-2h3M17 3l4 4-4 4"/></svg><span>Shuffle</span></button>';
   }
 
   async _shuffleSelectedColors() {
@@ -8578,7 +8771,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _renderSelectionActions() {
     const scripts=this._config.script_buttons||[];
-    if(!this._selectedLights.size)return '';
+    if(!this._selectedLights.size)return {buttons:'',save:''};
     const targets=this._getControlledEntities().filter(id=>this._isEntityAvailable(id));
     const buttons=scripts.map((p,i)=>{
       const label=this._escapeHtml(p.name||this._hass?.states?.[p.script]?.attributes?.friendly_name||p.script.split('.')[1]);
@@ -8587,8 +8780,8 @@ class SpatialLightColorCard extends HTMLElement {
     const members=this._selectedSceneLightMembers();
     const canSave=!!(members?.size&&[...members].every(id=>this._isEntityAvailable(id))&&this._hass?.callApi&&!this._savingScene);
     const save=this._config.show_save_scene&&this._hass?.user?.is_admin!==false&&[...this._selectedLights].some(id=>id.startsWith('light.'))
-      ?'<button type="button" class="group-preset-button" data-save-light-scene '+(canSave?'':'disabled ')+'title="'+(canSave?'Save current states of '+members.size+' selected lights as a persistent Home Assistant scene':'Every selected light must be available and its membership known')+'">+ Save scene</button>':'';
-    return buttons||save?'<div class="group-preset-list selection-actions">'+buttons+save+'</div>':'';
+      ?'<button type="button" class="scene-tool scene-tool-save" data-save-light-scene '+(canSave?'':'disabled ')+'title="'+(canSave?'Save current states of '+members.size+' selected lights as a persistent Home Assistant scene':'Every selected light must be available and its membership known')+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Save scene</span></button>':'';
+    return {buttons,save};
   }
 
   async _runSelectionScript(index) {
@@ -8626,12 +8819,40 @@ class SpatialLightColorCard extends HTMLElement {
     return entities;
   }
 
+  _closeSceneDialog() {
+    const dialog=this.shadowRoot?.querySelector('.scene-modal[open]');
+    if(dialog)dialog.close();
+  }
+
+  _askSceneName(entities) {
+    const count=Object.keys(entities).length;
+    if(!this.shadowRoot||typeof document==='undefined'||typeof HTMLDialogElement==='undefined')return Promise.resolve(window.prompt('Save '+count+' lights as a Home Assistant scene:','')?.trim()||null);
+    if(this.shadowRoot.querySelector('.scene-modal[open]'))return Promise.resolve(null);
+    const dialog=document.createElement('dialog');dialog.className='scene-modal';dialog.setAttribute('aria-labelledby','sceneSaveTitle');
+    dialog.innerHTML='<form class="scene-modal-form"><div class="scene-modal-heading"><h3 id="sceneSaveTitle">Save scene</h3><button type="button" class="scene-modal-close" aria-label="Close">×</button></div>'+
+      this._scenePaletteHtml(this._scenePalette(entities),'Current captured light states')+
+      '<p>Save the current look of <strong>'+count+' selected '+(count===1?'light':'lights')+'</strong>. Other lights won’t be changed.</p><label for="sceneName">Scene name</label><input id="sceneName" name="name" type="text" maxlength="120" placeholder="e.g. Movie night" autocomplete="off" required>'+
+      '<div class="scene-modal-actions"><button type="button" data-scene-cancel>Cancel</button><button type="submit" data-scene-confirm class="scene-primary" disabled>Save scene</button></div></form>';
+    this.shadowRoot.append(dialog);
+    const input=dialog.querySelector('#sceneName'),confirm=dialog.querySelector('[data-scene-confirm]');
+    return new Promise(resolve=>{
+      let name=null;
+      input.oninput=()=>confirm.disabled=!input.value.trim();
+      dialog.querySelector('form').onsubmit=e=>{e.preventDefault();name=input.value.trim();if(name)dialog.close();};
+      dialog.querySelectorAll('.scene-modal-close,[data-scene-cancel]').forEach(b=>b.onclick=()=>dialog.close());
+      dialog.addEventListener('keydown',e=>e.stopPropagation());
+      dialog.addEventListener('close',()=>{dialog.remove();resolve(name);},{once:true});
+      try{dialog.showModal();input.focus();}
+      catch(_){dialog.remove();resolve(window.prompt('Save '+count+' lights as a Home Assistant scene:','')?.trim()||null);}
+    });
+  }
+
   async _saveSelectionScene() {
-    if(this._savingScene||this._config.show_save_scene===false||this._hass?.user?.is_admin===false)return false;
+    if(this._savingScene||this._config.show_save_scene===false||this._hass?.user?.is_admin===false||this.shadowRoot?.querySelector('.scene-modal[open]'))return false;
     const entities=this._captureSceneStates();
     if(!entities||!this._hass?.callApi){this._announce('Cannot save this selection as a scene');return false;}
-    const name=window.prompt('Save '+Object.keys(entities).length+' lights as a Home Assistant scene:','')?.trim();
-    if(!name)return false;
+    const name=await this._askSceneName(entities);
+    if(!name||this._hass?.user?.is_admin===false||this._config.show_save_scene===false)return false;
     // Unique config id, not the entity ID; this is the API used by HA's
     // scene editor. Never overwrite an existing scene implicitly.
     const id=typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'?crypto.randomUUID().replaceAll('-',''):Date.now().toString(36)+Math.random().toString(36).slice(2);
@@ -8639,6 +8860,7 @@ class SpatialLightColorCard extends HTMLElement {
     if(this.shadowRoot)this._refreshGroupPresets();
     try{
       await this._hass.callApi('POST','config/scene/config/'+id,{id,name,entities});
+      this._rememberSavedScenePreview(id,entities);
       const message='Saved scene: '+name+' ('+Object.keys(entities).length+' lights)';
       this._announce(message);
       if(typeof this.dispatchEvent==='function')this.dispatchEvent(new CustomEvent('hass-notification',{detail:{message},bubbles:true,composed:true}));
@@ -8648,32 +8870,51 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _renderGroupPresetContent() {
-    const presets = this._config.group_presets || [];
-    const matches = presets.map((p,i) => ({p,i})).filter(({p}) => this._groupPresetMatches(p));
-    if (!matches.length) return '';
-    return '<div class="group-preset-heading">Combinations for selected lights</div><div class="group-preset-list">' +
-      matches.map(({p,i}) => {
-        const available = this._groupPresetAvailable(p);
-        const colors = Object.values(p.states).slice(0,6).map(v => {
-          if (v.state === 'off') return '<span class="group-preset-dot off"></span>';
-          const rgb = v.rgb_color || (v.color_temp_kelvin ? this._kelvinToRgb(v.color_temp_kelvin) : [230,230,230]);
-          const opacity = v.brightness == null ? 1 : Math.max(.15,v.brightness/255);
-          return '<span class="group-preset-dot" style="background:rgb('+rgb.join(',')+');opacity:'+opacity+'"></span>';
-        }).join('');
-        const label = this._escapeHtml(p.name);
-        return '<button type="button" class="group-preset-button" data-group-preset="'+i+'" '+(available?'':'disabled title="A light is unavailable or does not support this preset"')+'><span class="group-preset-dots" aria-hidden="true">'+colors+'</span><span>'+label+'</span></button>';
-      }).join('')+'</div>';
+    return (this._config.group_presets||[]).map((p,i)=>({p,i})).filter(({p})=>this._groupPresetMatches(p)).map(({p,i})=>
+      this._sceneTile({key:'preset:'+i,attrs:'data-group-preset="'+i+'"',name:p.name,detail:'Combination · '+Object.keys(p.states).length+' lights',
+        available:this._groupPresetAvailable(p),preview:{palette:this._scenePalette(p.states),source:'Saved combination colors'}})).join('');
+  }
+
+  _patchSceneButtons(parent,html) {
+    if(parent._content===html)return;
+    const template=document.createElement('template');template.innerHTML=html;
+    const key=el=>el.getAttribute('data-scene-key')||[...el.attributes].filter(a=>/^data-(save-light-scene|shuffle-colors|open-palettes|selection-script)$/.test(a.name)).map(a=>a.name+':'+a.value).join('|');
+    const old=new Map([...parent.children].map(el=>[key(el),el]));
+    let at=parent.firstElementChild;
+    for(const next of [...template.content.children]){
+      const k=key(next),prior=old.get(k);
+      if(prior){
+        old.delete(k);
+        for(const a of [...prior.attributes])if(!next.hasAttribute(a.name))prior.removeAttribute(a.name);
+        for(const a of next.attributes)if(prior.getAttribute(a.name)!==a.value)prior.setAttribute(a.name,a.value);
+        if(prior.innerHTML!==next.innerHTML)prior.innerHTML=next.innerHTML;
+        if(prior!==at)parent.insertBefore(prior,at);
+        at=prior.nextElementSibling;
+      }else{parent.insertBefore(next,at);at=next.nextElementSibling;}
+    }
+    old.forEach(el=>el.remove());parent._content=html;
   }
 
   _refreshGroupPresets() {
-    const area = this.shadowRoot?.querySelector('.group-preset-area');
-    if (!area) return;
-    const html = this._renderGroupPresetContent() + this._renderMatchingSceneContent() + this._renderShuffleContent()+this._renderSelectionActions();
-    if (area._groupPresetHtml !== html) {
-      area.innerHTML = html;
-      area._groupPresetHtml = html;
+    const area=this.shadowRoot?.querySelector('.group-preset-area');
+    if(!area)return;
+    const tiles=this._renderMatchingSceneContent()+this._renderGroupPresetContent();
+    const {buttons,save}=this._renderSelectionActions(),tools=this._renderShuffleContent()+save;
+    if(!area.querySelector('.scene-strip-header')){
+      area.innerHTML='<div class="scene-strip-header"><strong class="scene-strip-title">Scenes</strong><div class="scene-tools"></div></div><div class="scene-rail" role="group" aria-label="Scenes and combinations for selected lights" tabindex="0"></div><div class="scene-scripts" role="group" aria-label="Selection scripts"></div>';
+      area.querySelector('.scene-rail').addEventListener('scroll',()=>this._scheduleScenePreviews(),{passive:true});
     }
-    area.hidden = !html;
+    const rail=area.querySelector('.scene-rail'),toolbar=area.querySelector('.scene-tools'),scripts=area.querySelector('.scene-scripts'),header=area.querySelector('.scene-strip-header');
+    const selectionKey=JSON.stringify([...this._selectedLights].sort());
+    if(area._selectionKey!==selectionKey){area._selectionKey=selectionKey;rail.scrollLeft=0;}
+    const scroll=rail.scrollLeft,changed=rail._content!==tiles;
+    this._patchSceneButtons(rail,tiles);this._patchSceneButtons(toolbar,tools);this._patchSceneButtons(scripts,buttons);
+    if(changed)rail.scrollLeft=scroll;
+    rail.hidden=!tiles;scripts.hidden=!buttons;header.hidden=!tiles&&!tools;
+    area.querySelector('.scene-strip-title').textContent=tiles?'Scenes':save?'Scenes':'Colors';
+    toolbar.hidden=!tools;
+    area.hidden=!tiles&&!tools&&!buttons;
+    if(!area.hidden&&tiles)this._scheduleScenePreviews();
   }
 
   async _applyGroupPreset(index) {
@@ -10883,6 +11124,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.show_matching_scenes) yamlLines.push('show_matching_scenes: true');
     if (this._config.shuffle_colors) yamlLines.push('shuffle_colors: true');
     if (Object.keys(this._config.scene_members).length) yamlLines.push('scene_members: ' + JSON.stringify(this._config.scene_members));
+    if (Object.keys(this._config.scene_previews||{}).length) yamlLines.push('scene_previews: ' + JSON.stringify(this._config.scene_previews));
 
     // Adaptive Lighting: emit only what deviates from the defaults
     const al = this._config.adaptive_lighting;
@@ -11083,7 +11325,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       const path = (typeof e.composedPath === 'function') ? e.composedPath() : [];
       // The modal owns its own transactional geometry undo stack. Do not
       // intercept its shortcuts in the outer editor's capture-phase handler.
-      if(path.some(el=>el?.classList?.contains('geometry-editor-dialog')&&el.open))return;
+      if(path.some(el=>el?.tagName==='DIALOG'&&el.open))return;
       const deepTarget = path.length ? path[0] : e.target;
       const isEditable = deepTarget && deepTarget.tagName && (
         deepTarget.tagName === 'INPUT' ||

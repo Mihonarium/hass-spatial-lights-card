@@ -210,3 +210,14 @@ test('worker source executes the same incremental renderer with no DOM and prese
   self.onmessage({data:{seq:2,frame}});
   assert.deepEqual(messages[1].pixels,c._composeSharedFrame(frame,null).buffers.pixels);
 });
+
+test('scene palette previews use stored states, mark off and unknown, and sanitize manual colors',()=>{
+  const c=Object.create(Card.prototype);
+  const palette=c._scenePalette({'light.a':{state:'on',rgb_color:[250,20,50],brightness:255},'light.b':{state:'off'},'light.c':{state:'on',color_temp_kelvin:3000},'light.d':{state:'on'},'switch.a':{state:'on'}});
+  assert.equal(palette.reduce((n,v)=>n+v.count,0),4);
+  assert.ok(palette.some(v=>v.kind==='off'));
+  assert.ok(palette.some(v=>v.kind==='unknown'));
+  assert.ok(palette.some(v=>v.kind==='color'&&v.rgb[0]===250&&v.rgb[1]===20));
+  assert.deepEqual(Card.normalizeScenePreviews({'scene.good':['#FF9988','red','<img>','#001122'],'light.bad':['#123456']}),{'scene.good':['#ff9988','#001122']});
+  assert.equal(c._sceneStateSwatch({state:'on',hs_color:[120,100]}).rgb[1],255);
+});

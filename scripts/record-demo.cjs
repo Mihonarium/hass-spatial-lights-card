@@ -198,10 +198,11 @@ async function tour(stage, home, check) {
   await step('Save how the selected lights look as a scene');
   await stage.click(...await stage.at(520, 330), { after: 800 });
   await expectSelected(stage, livingIds, 'living room tap');
-  const save = await stage.box('[data-save-light-scene]');
-  await stage.pressVisual(save.cx, save.cy);
-  await stage.promptDialog({ title: 'homeassistant.local:8123 says', message: 'Save 8 lights as a Home Assistant scene:', value: 'Late night', typed: () => check('08-naming') });
-  await stage.page.evaluate(() => { window.demo.promptAnswer = 'Late night'; window.demo.card.shadowRoot.querySelector('[data-save-light-scene]').click(); });
+  await clickIn(stage, '[data-save-light-scene]', { after: 300 });
+  await stage.page.locator('#sceneName').fill('Late night');
+  await stage.wait(550);
+  await check('08-naming');
+  await clickIn(stage, '[data-scene-confirm]', { after: 400 });
   await stage.wait(900);
   assert.ok(await stage.has('[data-matching-scene="scene.late_night"]'), 'the saved scene is listed');
   await check('08-saved');

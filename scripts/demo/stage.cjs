@@ -141,10 +141,11 @@ function installPage({ home, cardConfig, mdi, latency, editor }) {
   }
   for (const s of home.sensors)
     states[s.id] = { entity_id: s.id, state: s.state, attributes: { friendly_name: s.name, device_class: s.device_class } };
-  const sceneEntities = {};
-  const addScene = (id, name, entities) => {
+  const sceneEntities = {},sceneConfigs = {};
+  const addScene = (id, name, entities, configId=id.split('.')[1]) => {
     sceneEntities[id] = entities;
-    states = { ...states, [id]: { entity_id: id, state: new Date().toISOString(), attributes: { friendly_name: name, entity_id: Object.keys(entities), id: id.split('.')[1] } } };
+    sceneConfigs[configId]={id:configId,name,entities};
+    states = { ...states, [id]: { entity_id: id, state: new Date().toISOString(), attributes: { friendly_name: name, entity_id: Object.keys(entities), id: configId } } };
   };
   for (const s of home.scenes) addScene(s.id, s.name, s.entities);
 
@@ -195,9 +196,12 @@ function installPage({ home, cardConfig, mdi, latency, editor }) {
     callApi: async (method, apiPath, data) => {
       calls.push({ at: Date.now(), api: method + ' ' + apiPath, data });
       await delay(latency);
+      if (method === 'GET' && apiPath.startsWith('config/scene/config/')) {
+        return sceneConfigs[decodeURIComponent(apiPath.split('/').at(-1))]||{};
+      }
       if (method === 'POST' && apiPath.startsWith('config/scene/config/')) {
         const slug = data.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-        addScene('scene.' + slug, data.name, data.entities);
+        addScene('scene.' + slug, data.name, data.entities, data.id);
         publish();
         return { result: 'ok' };
       }

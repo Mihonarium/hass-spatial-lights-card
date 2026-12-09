@@ -29,7 +29,15 @@ async function fixture(t,options={}){
       }]));
       return {states,entities:{},devices:{},areas:{},user:{is_admin:true},themes:{},
         localize:()=>'',callWS:async()=>[],callService:async(...args)=>window.calls.push(args),
-        callApi:async(...args)=>window.apiCalls.push(args)};
+        callApi:async(...args)=>{
+          window.apiCalls.push(args);
+          if(args[0]==='GET'){
+            const id=args[1].split('/').at(-1),stored=window.sceneConfigs?.[id];
+            if(!stored)throw Error('No editable scene config');
+            return stored;
+          }
+          return {result:'ok'};
+        }};
     };
     window.addEventListener('hass-more-info',e=>window.moreInfo.push(e.detail.entityId));
     window.addEventListener('hass-notification',e=>window.notifications.push(e.detail.message));
@@ -81,8 +89,9 @@ test('touch multi-select toggles membership with single taps, keeps long-press m
   await selected(page,['light.a','light.b']);
   // The mock has no real HA more-info overlay; send its close event.
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('hass-more-info',{detail:{entityId:null}})));
-  page.once('dialog',d=>d.accept('Evening'));
   await page.locator('[data-save-light-scene]').tap();
+  await page.locator('#sceneName').fill('Evening');
+  await page.locator('[data-scene-confirm]').tap();
   await page.waitForFunction(()=>window.apiCalls.length===1);
   const [method,path,data]=await page.evaluate(()=>window.apiCalls[0]);
   assert.equal(method,'POST');assert.match(path,/^config\/scene\/config\/[a-z0-9]+$/);
@@ -390,8 +399,9 @@ test('scene capture is available by default for admins, independently of matchin
   await mountCard(page,{show_save_scene:undefined,show_matching_scenes:false});
   await light(page,'light.a').click();await selected(page,['light.a']);
   const save=page.locator('[data-save-light-scene]');await save.waitFor();
-  page.once('dialog',d=>d.accept('Single fixture'));
   await save.click();
+  await page.locator('#sceneName').fill('Single fixture');
+  await page.locator('[data-scene-confirm]').click();
   await page.waitForFunction(()=>window.apiCalls.length===1);
   assert.deepEqual(Object.keys(await page.evaluate(()=>window.apiCalls[0][2].entities)),['light.a']);
   await page.waitForFunction(()=>window.notifications.some(s=>s.includes('Saved scene')));
@@ -471,5 +481,38 @@ test('settings search reveals matching sections and geometry appearance is trans
   await modal.locator('[data-ge-action="apply"]').click();
   const c=await page.evaluate(()=>window.configEvents.at(-1));
   assert.equal(c.floorplan_geometry.skin,'tron');assert.equal(c.floorplan_geometry.rotation,90);
+  assert.deepEqual(errors,[]);
+});
+
+test('scene tiles read stored palettes, distinguish unknown previews and keep scroll/focus and compact geometry',async t=>{
+  const {page,errors}=await fixture(t,{viewport:{width:390,height:850},isMobile:true,hasTouch:true});
+  await mountCard(page,{show_matching_scenes:true,show_save_scene:true,show_live_colors:false,controls_below:true});
+  await page.evaluate(()=>{
+    const c=window.card,h=c._hass,states={...h.states};window.sceneConfigs={};
+    for(let i=0;i<12;i++){
+      const id='scene.scene_'+i,configId='cfg_'+i;
+      states[id]={state:'unknown',attributes:{id:configId,friendly_name:'Scene '+String(i).padStart(2,'0'),entity_id:['light.a','light.b']}};
+      window.sceneConfigs[configId]={entities:{'light.a':{state:'on',rgb_color:[220,60,90],brightness:255},'light.b':{state:'on',color_temp_kelvin:2700,brightness:130}}};
+    }
+    states['scene.vendor']={state:'unknown',attributes:{friendly_name:'Vendor scene',entity_id:['light.a']}};
+    c.hass={...h,states};
+  });
+  await page.locator('#multiSelectToggle').tap();await light(page,'light.a').tap();await light(page,'light.b').tap();await selected(page,['light.a','light.b']);
+  const rail=page.locator('.scene-rail'),first=rail.locator('[data-matching-scene="scene.scene_0"]');
+  await first.locator('[data-palette-source="Stored scene colors"]').waitFor();
+  assert.equal(await first.locator('.scene-band').count(),2);
+  assert.equal(await rail.locator('[data-matching-scene="scene.vendor"] .scene-swatch-unavailable').count(),1);
+  assert.equal(await page.evaluate(()=>window.calls.length),0,'preview loading must not activate scenes');
+  const dims=await rail.evaluate(el=>({w:el.clientWidth,scroll:el.scrollWidth,height:el.clientHeight,outer:el.closest('.controls-below').clientWidth}));
+  assert.ok(dims.scroll>dims.w);assert.ok(dims.w<=dims.outer);assert.ok(dims.height<112);
+  const stable=await page.evaluate(async()=>{
+    const c=window.card,rail=c.shadowRoot.querySelector('.scene-rail'),tile=rail.querySelector('[data-matching-scene="scene.scene_0"]');
+    tile.focus();rail.scrollLeft=250;
+    const before=rail.scrollLeft,h=c._hass;
+    c.hass={...h,states:{...h.states,'light.a':{...h.states['light.a'],attributes:{...h.states['light.a'].attributes,brightness:190}}}};
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    return {same:rail.querySelector('[data-matching-scene="scene.scene_0"]')===tile,focus:c.shadowRoot.activeElement===tile,scroll:rail.scrollLeft,before};
+  });
+  assert.ok(stable.same);assert.ok(stable.focus);assert.ok(Math.abs(stable.scroll-stable.before)<3);
   assert.deepEqual(errors,[]);
 });

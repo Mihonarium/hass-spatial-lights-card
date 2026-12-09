@@ -189,6 +189,165 @@ class SpatialLightColorCard extends HTMLElement {
       : [{...source, id:'default', name:source.title || 'Floor plan'}];
   }
 
+  // 2D furniture geometry from Easy Floorplan, pinned at c57123fddb01369bc8eed4f50bfbf8a4f788fe28.
+  // https://github.com/nicosandller/easy-floorplan/tree/c57123fddb01369bc8eed4f50bfbf8a4f788fe28/furniture
+  /*
+   * MIT License
+   *
+   * Copyright (c) 2026 Nicolas Sandller
+   *
+   * Permission is hereby granted, free of charge, to any person obtaining a copy
+   * of this software and associated documentation files (the "Software"), to deal
+   * in the Software without restriction, including without limitation the rights
+   * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   * copies of the Software, and to permit persons to whom the Software is
+   * furnished to do so, subject to the following conditions:
+   *
+   * The above copyright notice and this permission notice shall be included in all
+   * copies or substantial portions of the Software.
+   *
+   * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   * SOFTWARE.
+   */
+  static EASY_FLOORPLAN_SYMBOLS = Object.fromEntries([
+    {"id":"airHandler","parts":[{"rect":[0,0,100,100],"rx":7.142857},{"line":[8,8,92,92],"role":"detail","opacity":0.8},{"line":[8,92,92,8],"role":"detail","opacity":0.8}]},
+    {"id":"awning","parts":[{"rect":[0,0,100,100],"role":"body","fillOpacity":0.18},{"repeat":5,"step":[20,0],"part":{"rect":[0,0,10,100],"role":"solid","opacity":0.18}},{"rect":[0,0,100,6],"role":"solid","opacity":0.55},{"line":[0,94,100,94],"role":"thin"}],"extend":{"axis":"h","min":0.06,"open":"extended"}},
+    {"id":"bathtub","parts":[{"rect":[0,0,100,100],"rx":5.263158},{"rect":[6,12,88,76],"rx":12,"role":"line"},{"circle":[14,50,5.5],"role":"thin"}]},
+    {"id":"bed","parts":[{"rect":[0,0,100,100],"rx":2.666667},{"line":[0,26,100,26],"role":"line"},{"rect":[10,6,34,14],"rx":2,"role":"thin"},{"rect":[56,6,34,14],"rx":2,"role":"thin"}]},
+    {"id":"bookcase","parts":[{"rect":[0,0,100,100],"role":"body"},{"rect":[7,6,86,88],"role":"line"},{"repeat":2,"step":[0,30],"part":{"line":[7,34,93,34]}},{"repeat":3,"step":[13,0],"part":{"rect":[13,12,10,22],"role":"thin"}},{"polygon":[[61,15],[70,12],[82,31],[73,34]],"role":"thin"},{"repeat":3,"step":[13,0],"part":{"rect":[48,41,10,23],"role":"thin"}},{"rect":[14,83,34,11],"role":"thin"},{"line":[14,88,48,88],"role":"detail"},{"rect":[66,72,13,22],"role":"thin"}]},
+    {"id":"bunkBed","parts":[{"rect":[2,0,3,100],"role":"body"},{"rect":[95,0,3,100],"role":"body"},{"rect":[5,14,90,7],"role":"body"},{"rect":[5,21,90,3],"role":"thin"},{"rect":[5,77,90,7],"role":"body"},{"rect":[5,84,90,3],"role":"thin"},{"rect":[5,3,74,3],"role":"thin"},{"line":[5,10,79,10],"role":"thin"},{"rect":[9,11,17,3],"role":"detail"},{"rect":[9,74,17,3],"role":"detail"},{"rect":[79,3,2,97],"role":"body"},{"rect":[91,14,2,86],"role":"body"},{"repeat":6,"step":[0,13],"part":{"line":[81,25,91,25],"role":"thin"}}]},
+    {"id":"chair","parts":[{"rect":[0,0,100,100],"rx":9.090909},{"line":[0,22,100,22],"role":"line"}]},
+    {"id":"cornerShelf","parts":[{"polygon":[[0,0],[100,0],[100,50],[50,100],[0,100]],"role":"body"},{"polygon":[[0,0],[6,0],[6,6],[0,6]],"role":"thin"},{"rect":[94,0,6,50],"role":"body"},{"rect":[0,94,50,6],"role":"body"},{"polygon":[[6,29],[29,6],[33,6],[6,33]],"role":"thin"},{"polygon":[[6,55],[55,6],[59,6],[6,59]],"role":"thin"},{"polygon":[[6,81],[81,6],[85,6],[6,85]],"role":"thin"},{"polygon":[[19,94],[94,19],[94,23],[23,94]],"role":"thin"},{"polygon":[[45,94],[94,45],[94,49],[49,94]],"role":"thin"}]},
+    {"id":"cornerShowerCurved","parts":[{"path":[["M",100,0],["L",100,100],["L",94,100],["C",47,105,-5,53,0,6],["L",0,0],["Z"]],"role":"body"},{"path":[["M",6,8],["C",6,30,15,51,30,66]],"role":"thin"},{"path":[["M",34,70],["C",50,85,71,94,92,94]],"role":"thin"},{"rect":[2,2,8,7],"role":"body"},{"rect":[91,90,7,8],"role":"body"},{"path":[["M",26.301,61.587],["Q",27.29,60.743,28.939,60.52],["Q",28.27,59.119,26.993,58.237],["Q",26.511,59.83,25.522,60.674],["Z"]],"role":"solid"},{"path":[["M",25.844,61.976],["Q",24.855,62.82,24.373,64.413],["Q",23.096,63.531,22.427,62.13],["Q",24.076,61.907,25.065,61.063],["Z"]],"role":"solid"},{"path":[["M",39.6,74.462],["Q",40.42,73.453,42.001,72.934],["Q",41.089,71.678,39.672,71.043],["Q",39.488,72.697,38.668,73.706],["Z"]],"role":"solid"},{"path":[["M",39.222,74.928],["Q",38.402,75.937,38.218,77.591],["Q",36.801,76.956,35.889,75.7],["Q",37.47,75.181,38.29,74.172],["Z"]],"role":"solid"},{"rect":[69,20,12,12],"rx":1,"role":"detail"},{"repeat":3,"step":[3,0],"part":{"line":[72,23,72,29],"role":"hint"}}]},
+    {"id":"curtain","parts":[{"rect":[0,0,100,100],"role":"body","fillOpacity":0.1,"opacity":0.5},{"path":[["M",0,50],["Q",6.25,0,12.5,50],["Q",18.75,100,25,50],["Q",31.25,0,37.5,50],["Q",43.75,100,50,50],["Q",56.25,0,62.5,50],["Q",68.75,100,75,50],["Q",81.25,0,87.5,50],["Q",93.75,100,100,50]],"role":"line"},{"line":[0,0,0,100],"role":"line","width":3}],"extend":{"axis":"w","min":0.14,"open":"retracted"}},
+    {"id":"desk","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[0,55,100,55],"role":"detail"}]},
+    {"id":"dishwasher","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"rect":[10,24,80,62],"rx":5,"role":"detail","opacity":0.8},{"line":[6,88,94,88],"role":"line"}]},
+    {"id":"dresser","parts":[{"rect":[0,0,100,100],"role":"body"},{"line":[0,8,100,8],"role":"thin"},{"line":[50,8,50,93],"role":"thin"},{"repeat":3,"step":[0,28],"part":{"rect":[2,11,46,24],"role":"thin"}},{"repeat":3,"step":[0,28],"part":{"rect":[52,11,46,24],"role":"thin"}},{"line":[2,94,98,94],"role":"detail"}]},
+    {"id":"dryer","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[6,18,94,18],"role":"detail"},{"circle":[50,56,30],"role":"line"},{"circle":[50,56,13.5],"role":"detail"}]},
+    {"id":"fishTank","parts":[{"rect":[0,0,100,100],"rx":10},{"rect":[5,12,90,76],"role":"hint"},{"ellipse":[32,40,7,9],"role":"thin"},{"path":[["M",39,40],["L",44,32],["L",44,48],["Z"]],"role":"solid"},{"ellipse":[68,60,7,9],"role":"thin"},{"path":[["M",61,60],["L",56,52],["L",56,68],["Z"]],"role":"solid"},{"circle":[82,32,4],"role":"hint"}]},
+    {"id":"fridge","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[0,40,100,40],"role":"line"},{"line":[84,12,84,30],"role":"line"},{"line":[84,50,84,84],"role":"line"}]},
+    {"id":"hotTub","parts":[{"rect":[0,0,100,100],"rx":3.333333},{"circle":[50,50,36],"role":"line"},{"circle":[27.68,27.68,5],"role":"hint","space":"square"},{"circle":[72.32,27.68,5],"role":"hint","space":"square"},{"circle":[27.68,72.32,5],"role":"hint","space":"square"},{"circle":[72.32,72.32,5],"role":"hint","space":"square"}]},
+    {"id":"indoorPalm","parts":[{"circle":[50,57,21],"role":"body"},{"circle":[50,57,17],"role":"detail"},{"path":[["M",50,57],["Q",32,62,24,43]],"role":"detail"},{"path":[["M",50,57],["Q",47,34,65,27]],"role":"detail"},{"path":[["M",50,57],["Q",56,60,62,70]],"role":"detail"},{"path":[["M",24,43],["Q",33.75,48.02,43.97,44.05],["Q",33.88,45.52,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",29.74,49.29,34.7,56.21],["Q",31.68,47.72,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",13.37,50.83,12.36,63.99],["Q",15.56,52.04,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",13.79,41.56,4.11,45.09],["Q",14.05,44.05,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",16.96,37.19,12.19,29.42],["Q",15.08,38.83,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",24,43],["Q",31.05,33.27,31.49,21.25],["Q",28.69,32.45,24,43],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",77.76,34.31,92.39,32.82],["Q",78.28,31.87,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",71.35,36.6,76.85,46.71],["Q",73.49,35.31,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",56.46,33.9,58.19,44.74],["Q",58.79,34.79,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",52.27,27.6,40.74,33.05],["Q",52.87,30.02,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",56.59,22.33,50.03,15.3],["Q",55.05,24.3,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",67.07,15.16,62.2,4.17],["Q",64.59,15.46,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",65,27],["Q",76.92,21.13,82.37,9.02],["Q",75.12,19.4,65,27],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",72.65,76.24,84.72,73.6],["Q",73.05,73.77,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",66.58,80.01,70.24,90.4],["Q",68.9,79.08,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",51.6,71.75,48.42,81.81],["Q",53.24,73.64,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",56.01,64.14,47.74,62.74],["Q",54.87,66.37,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18},{"path":[["M",62,70],["Q",62.61,59.91,66.16,50.44],["Q",60.17,59.39,62,70],["Z"]],"role":"body","width":0.8,"fillOpacity":0.18}]},
+    {"id":"ladderShelf","parts":[{"line":[10,8,90,92],"role":"detail"},{"line":[90,8,10,92],"role":"detail"},{"rect":[3,0,7,100],"role":"body"},{"rect":[90,0,7,100],"role":"body"},{"repeat":3,"step":[0,36],"part":{"rect":[10,16,80,5],"role":"body"}}]},
+    {"id":"piano","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[4,70,96,70],"role":"thin"},{"repeat":7,"step":[12.5,0],"part":{"line":[12.5,70,12.5,94],"role":"hint"}},{"line":[4,22,96,22],"role":"hint","opacity":0.5}]},
+    {"id":"plant","parts":[{"ellipse":[50,50,50,50],"role":"body"},{"circle":[50,38,18],"role":"thin"},{"circle":[34,58,18],"role":"thin"},{"circle":[66,58,18],"role":"thin"}]},
+    {"id":"quarterTub","parts":[{"path":[["M",100,0],["L",100,96],["Q",100,100,96,100],["C",43,98,2,57,0,4],["Q",0,0,4,0],["Z"]],"role":"body"},{"path":[["M",17,7],["L",76,7],["Q",90,8,93,24],["L",93,83],["Q",93,93,83,92],["C",44,87,13,56,8,17],["Q",7,7,17,7],["Z"]],"role":"line"},{"path":[["M",62,8],["Q",61,24,69,31],["Q",76,39,92,38]],"role":"detail"},{"path":[["M",32,28],["C",47,20,75,45,77,65],["C",76,78,58,76,42,60],["C",26,44,23,33,32,28]],"role":"detail"},{"circle":[36,15,2],"role":"hint"},{"circle":[51,16,2],"role":"hint"},{"circle":[84,49,2],"role":"hint"},{"circle":[85,64,2],"role":"hint"},{"circle":[23,42,2],"role":"hint"},{"circle":[32,57,2],"role":"hint"},{"circle":[43,68,2],"role":"hint"},{"circle":[58,77,2],"role":"hint"},{"circle":[70,40,2],"role":"hint"},{"circle":[76,47,3],"role":"detail"},{"circle":[76,47,1.2],"role":"hint"},{"polyline":[[96,26],[89,26],[89,30]],"role":"thin"},{"circle":[97,36,1.5],"role":"solid"},{"circle":[97,42,1.5],"role":"solid"},{"path":[["M",27.759,67.291],["L",32.709,72.241],["Q",33.063,72.594,33.416,72.241],["L",33.841,71.816],["Q",34.194,71.463,33.841,71.109],["L",28.891,66.159],["Q",28.537,65.806,28.184,66.159],["L",27.759,66.584],["Q",27.406,66.937,27.759,67.291],["Z"]],"role":"thin"},{"line":[29.386,67.786,32.214,70.614],"role":"hint"}]},
+    {"id":"roundTable","parts":[{"ellipse":[50,50,50,50],"role":"body"}]},
+    {"id":"rug","parts":[{"rect":[0,0,100,100],"rx":12,"role":"body","fillOpacity":0.08,"dash":[8,5]},{"rect":[10,10,80,80],"rx":8,"role":"detail","opacity":0.6}]},
+    {"id":"sectional","parts":[{"polygon":[[0,0],[100,0],[100,100],[58,100],[58,55],[0,55]],"role":"body"},{"line":[0,16,100,16],"role":"line"},{"line":[9,16,9,55],"role":"line"},{"line":[58,16,58,100],"role":"line"}]},
+    {"id":"sink","parts":[{"rect":[0,0,100,100],"rx":8.333333},{"rect":[12,18,76,50],"rx":8.333333,"role":"line"},{"circle":[50,10,5],"role":"line"}]},
+    {"id":"sofa","parts":[{"rect":[0,0,100,100],"rx":5.555556},{"line":[0,30,100,30],"role":"line"},{"line":[12,30,12,100],"role":"line"},{"line":[88,30,88,100],"role":"line"}]},
+    {"id":"stairs","parts":[{"rect":[0,0,100,100],"rx":4.444444},{"repeat":6,"step":[0,14.285714],"part":{"line":[0,14.285714,100,14.285714],"role":"thin"}},{"line":[50,96.470588,50,3.529412],"role":"thin"},{"path":[["M",38,16],["L",50,2.352941],["L",62,16]],"role":"thin"}]},
+    {"id":"stove","parts":[{"rect":[0,0,100,100],"rx":6.25},{"circle":[28,28,16],"role":"line"},{"circle":[72,28,16],"role":"line"},{"circle":[28,72,16],"role":"line"},{"circle":[72,72,16],"role":"line"}]},
+    {"id":"table","parts":[{"rect":[0,0,100,100],"rx":5}]},
+    {"id":"tallDresser","parts":[{"rect":[0,0,100,100],"role":"body"},{"line":[0,6,100,6],"role":"thin"},{"rect":[3,10,46,13],"role":"thin"},{"rect":[51,10,46,13],"role":"thin"},{"repeat":4,"step":[0,17],"part":{"rect":[3,27,94,13],"role":"thin"}},{"line":[3,95,97,95],"role":"detail"}]},
+    {"id":"toilet","parts":[{"rect":[0,0,100,100],"rx":8.333333},{"rect":[10,0,80,22],"rx":6.25,"role":"line"},{"ellipse":[50,68,34,30],"role":"line"}]},
+    {"id":"tv","parts":[{"rect":[0,0,100,100],"rx":22.222222},{"line":[32,100,68,200],"role":"line"}]},
+    {"id":"vanity","parts":[{"rect":[0,0,100,100],"rx":7.272727},{"ellipse":[50,56,20,26],"role":"line"},{"circle":[50,14,5],"role":"thin"}]},
+    {"id":"wardrobe","parts":[{"rect":[0,0,100,100],"rx":7.272727},{"line":[50,0,50,100],"role":"line"},{"line":[44,40,44,60],"role":"line"},{"line":[56,40,56,60],"role":"line"}]},
+    {"id":"washer","parts":[{"rect":[0,0,100,100],"rx":6.666667},{"line":[6,18,94,18],"role":"detail"},{"circle":[50,56,30],"role":"line"},{"circle":[16,9,4.5],"role":"thin"}]},
+    {"id":"waterHeater","parts":[{"ellipse":[50,50,50,50],"role":"body"},{"circle":[50,50,17],"role":"thin"}]}
+  ].map(d=>[d.id,d]));
+
+
+  // The import format contains only declarative numeric geometry. Neither SVG
+  // markup nor CSS is copied from an untrusted symbol.
+  static normalizeFurnitureSymbol(raw,fallbackId) {
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
+    const validId=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id);
+    const id=validId(raw.id)?raw.id:validId(fallbackId)?fallbackId:null;
+    if(!id||!Array.isArray(raw.parts)||!raw.parts.length||raw.parts.length>256)return null;
+    const n=v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1000000;
+    const tuple=(v,len)=>Array.isArray(v)&&v.length===len&&v.every(n);
+    const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+    const vb=tuple(raw.viewBox,4)&&raw.viewBox[2]>0&&raw.viewBox[3]>0?raw.viewBox:[0,0,100,100];
+    const roles=['body','line','thin','detail','hint','solid'];
+    const normalPart=p=>{
+      if(!p||typeof p!=='object'||Array.isArray(p))return null;
+      const out={};
+      const k=['rect','line','circle','ellipse','polygon','polyline','path'].find(k=>Object.hasOwn(p,k));
+      if(!k)return null;
+      const a=p[k];
+      if(k==='polygon'||k==='polyline'){
+        if(!Array.isArray(a)||a.length<2||a.length>256||!a.every(v=>tuple(v,2)))return null;
+      }else if(k==='path'){
+        const arity={M:2,L:2,Q:4,C:6,Z:0};
+        if(!Array.isArray(a)||!a.length||a.length>256||String(a[0]?.[0]).toUpperCase()!=='M'||!a.every(cmd=>Array.isArray(cmd)&&typeof cmd[0]==='string'&&Object.hasOwn(arity,cmd[0].toUpperCase())&&cmd.length===1+arity[cmd[0].toUpperCase()]&&cmd.slice(1).every(n)))return null;
+      }else if(!tuple(a,k==='circle'?3:4))return null;
+      if((k==='rect'||k==='ellipse')&&(a[2]<0||a[3]<0)||k==='circle'&&a[2]<0)return null;
+      out[k]=k==='path'?a.map(cmd=>[cmd[0].toUpperCase(),...cmd.slice(1)]):JSON.parse(JSON.stringify(a));
+      if(roles.includes(p.role))out.role=p.role;
+      if(p.space==='square')out.space='square';
+      if(n(p.rx))out.rx=clamp(p.rx,0,1000000);
+      if(n(p.width))out.width=clamp(p.width,0,8);
+      if(n(p.opacity))out.opacity=clamp(p.opacity,0,1);
+      if(n(p.fillOpacity))out.fillOpacity=clamp(p.fillOpacity,0,1);
+      if(Array.isArray(p.dash)&&p.dash.length&&p.dash.length<=8&&p.dash.every(n))out.dash=p.dash.map(v=>clamp(v,0,100));
+      return out;
+    };
+    const parts=[];let count=0;
+    for(const p of raw.parts){
+      if(p&&Object.hasOwn(p,'repeat')){
+        if(!Number.isInteger(p.repeat)||p.repeat<1||p.repeat>64||!tuple(p.step,2))return null;
+        const part=normalPart(p.part);
+        if(!part)return null;
+        parts.push({repeat:p.repeat,step:[...p.step],part});
+        count+=p.repeat;
+      }else{
+        const part=normalPart(p);
+        if(!part)return null;
+        parts.push(part);count++;
+      }
+      if(count>256)return null;
+    }
+    return {id,viewBox:[...vb],parts};
+  }
+
+  static normalizeImportedFurnitureSymbols(raw) {
+    const out=Object.create(null);
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))return out;
+    for(const [key,value] of Object.entries(raw).slice(0,300)){
+      const def=this.normalizeFurnitureSymbol(value,key);
+      if(def)out[def.id]=def;
+    }
+    return out;
+  }
+
+  static renderImportedFurnitureSymbol(def,w,h,color) {
+    if(!def)return '';
+    const [vx,vy,vw,vh]=def.viewBox||[0,0,100,100];
+    const roles={body:[2,1,.12],line:[2,1,0],thin:[1.5,1,0],detail:[1.5,.7,0],hint:[1,.6,0],solid:[0,.7,1]};
+    let html='';
+    for(const raw of def.parts){
+      const p=raw.part||raw;
+      const k=['rect','line','circle','ellipse','polygon','polyline','path'].find(k=>Object.hasOwn(p,k));
+      if(!k)continue;
+      const bw=p.space==='square'?Math.min(w,h):w,bh=p.space==='square'?Math.min(w,h):h;
+      const kx=bw/vw,ky=bh/vh,kl=Math.min(kx,ky);
+      const role=Object.hasOwn(roles,p.role)?p.role:((k==='rect'||k==='polygon')?'body':'line');
+      const [sw,op,fill]=roles[role];
+      const fillOpacity=p.fillOpacity??fill;
+      const attrs=' stroke="'+(role==='solid'?'none':color)+'" stroke-width="'+(p.width??sw)+'" opacity="'+(p.opacity??op)+'"'+(p.dash?' stroke-dasharray="'+p.dash.join(' ')+'"':'')+' stroke-linejoin="round" fill="'+(fillOpacity>0&&k!=='line'&&k!=='polyline'?color:'none')+'" fill-opacity="'+fillOpacity+'"';
+      for(let i=0;i<(raw.repeat||1);i++){
+        const dx=i*(raw.step?.[0]||0),dy=i*(raw.step?.[1]||0);
+        const x=v=>(v+dx-vx)*kx-bw/2,y=v=>(v+dy-vy)*ky-bh/2;
+        const a=p[k];
+        if(k==='rect')html+='<rect x="'+x(a[0])+'" y="'+y(a[1])+'" width="'+a[2]*kx+'" height="'+a[3]*ky+'" rx="'+(p.rx||0)*kl+'"'+attrs+'/>';
+        else if(k==='line')html+='<line x1="'+x(a[0])+'" y1="'+y(a[1])+'" x2="'+x(a[2])+'" y2="'+y(a[3])+'"'+attrs+'/>';
+        else if(k==='circle')html+='<circle cx="'+x(a[0])+'" cy="'+y(a[1])+'" r="'+a[2]*kl+'"'+attrs+'/>';
+        else if(k==='ellipse')html+='<ellipse cx="'+x(a[0])+'" cy="'+y(a[1])+'" rx="'+a[2]*kx+'" ry="'+a[3]*ky+'"'+attrs+'/>';
+        else if(k==='polygon'||k==='polyline')html+='<'+k+' points="'+a.map(v=>x(v[0])+','+y(v[1])).join(' ')+'"'+attrs+'/>';
+        else if(k==='path')html+='<path d="'+a.map(cmd=>cmd[0]+(cmd.length>1?' '+cmd.slice(1).map((v,j)=>j%2?y(v):x(v)).join(' '):'')).join(' ')+'"'+attrs+'/>';
+      }
+    }
+    return html;
+  }
+
   static normalizeImportedPlan(source) {
     if (!source || typeof source !== 'object') return null;
     const num = (v, fallback, min=-1000000, max=1000000) =>
@@ -247,7 +406,7 @@ class SpatialLightColorCard extends HTMLElement {
     const furniture=list(source.furniture).flatMap(f=>{
       const p=point(f),w=num(f.w,0,0,100000),h=num(f.h,0,0,100000);
       if(!p||!w||!h)return [];
-      return [{...p,w,h,type:str(f.type),angle:num(f.angle,0,-360,360),color:paint(f.color)}];
+      return [{...p,w,h,type:str(f.type),angle:num(f.angle,0,-360,360),hand:f.hand==='left'?'left':undefined,color:paint(f.color)}];
     });
     const texts=list(source.texts).flatMap(t=>{
       const p=point(t);return p&&typeof t.text==='string'?[{...p,text:str(t.text),size:num(t.size,16,3,150),angle:num(t.angle,0,-360,360),color:paint(t.color)}]:[];
@@ -260,7 +419,7 @@ class SpatialLightColorCard extends HTMLElement {
     });
     return {width,height,rotation,skin:['odnetnin','pastel','tron'].includes(source.skin)?source.skin:'default',
       appearance:source.appearance==='line-art'?'line-art':'normal',image:image(source.image),imageFit:['stretch','cover','contain'].includes(source.imageFit)?source.imageFit:'stretch',
-      imageOpacity:num(source.imageOpacity,1,0,1),walls: walls.slice(0,6000),areas,openings,furniture,texts,items};
+      imageOpacity:num(source.imageOpacity,1,0,1),walls: walls.slice(0,6000),areas,openings,furniture,texts,items,symbols:this.normalizeImportedFurnitureSymbols(source.symbols)};
   }
 
   static importedPlanFrame(p) {
@@ -371,12 +530,12 @@ class SpatialLightColorCard extends HTMLElement {
       return '<g transform="translate('+o.x+' '+o.y+') rotate('+o.angle+')'+mirror+'">'+body+'</g>';
     }).join('');
     const furniture=p.furniture.map(f=>{
-      const c=e(f.color||furn),x=-f.w/2,y=-f.h/2,sw=Math.max(.7,Math.min(f.w,f.h)*.025);
-      const rect=(x,y,w,h,r=2)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+c+'" fill-opacity=".20" stroke="'+c+'" stroke-width="'+sw+'"/>';
-      let body;
-      if(['roundTable','plant','indoorPalm','hotTub'].includes(f.type))body='<ellipse rx="'+(f.w/2)+'" ry="'+(f.h/2)+'" fill="'+c+'" fill-opacity=".2" stroke="'+c+'" stroke-width="'+sw+'"/>';
-      else {body=rect(x,y,f.w,f.h);if(f.type==='bed')body+=rect(x+f.w*.08,y+f.h*.06,f.w*.38,f.h*.2)+rect(x+f.w*.54,y+f.h*.06,f.w*.38,f.h*.2);else if(['sofa','sectional','chair'].includes(f.type))body+=rect(x+f.w*.1,y+f.h*.15,f.w*.8,f.h*.68);else if(f.type==='stairs'){for(let i=1;i<9;i++)body+=line(x,y+f.h*i/9,x+f.w,y+f.h*i/9,f.color||furn);}}
-      return '<g transform="translate('+f.x+' '+f.y+') rotate('+f.angle+')">'+body+'</g>';
+      const c=e(f.color||furn),x=-f.w/2,y=-f.h/2;
+      const def=Object.hasOwn(p.symbols||{},f.type)?p.symbols[f.type]
+        :Object.hasOwn(SpatialLightColorCard.EASY_FLOORPLAN_SYMBOLS,f.type)?SpatialLightColorCard.EASY_FLOORPLAN_SYMBOLS[f.type]:null;
+      const body=SpatialLightColorCard.renderImportedFurnitureSymbol(def,f.w,f.h,c)
+        ||'<rect x="'+x+'" y="'+y+'" width="'+f.w+'" height="'+f.h+'" rx="2" fill="'+c+'" fill-opacity=".12" stroke="'+c+'" stroke-width="2"/>';
+      return '<g transform="translate('+f.x+' '+f.y+') rotate('+f.angle+')'+(f.hand==='left'?' scale(-1 1)':'')+'">'+body+'</g>';
     }).join('');
     const names=p.areas.filter(a=>a.showName&&a.name).map(a=>label(a.points.reduce((s,v)=>s+v.x,0)/a.points.length,a.points.reduce((s,v)=>s+v.y,0)/a.points.length,a.name,a.labelSize)).join('');
     const texts=p.texts.map(t=>label(t.x,t.y,t.text,t.size,t.color||text,t.angle)).join('');

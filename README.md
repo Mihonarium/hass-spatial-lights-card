@@ -125,6 +125,14 @@ With `undo: true` (or the **Undo & Redo Buttons** switch in the editor), the con
 - Redo replays the change, so the pair doubles as a before/after comparison.
 - The buttons are greyed out when there is nothing to undo or redo.
 
+### Mobile control layouts
+
+The default `mobile_controls_layout: compact` restores the space-efficient mobile arrangement: the wheel sits next to the power and undo/redo rail, presets flow from the right, and sliders use the full width below.
+
+Set `mobile_controls_layout: centered` (or choose **Centered** in the visual editor's mobile layout selector) to center the wheel, put presets into separate banks below the sliders, and keep undo and redo side by side. On narrower cards the action buttons move beneath the wheel rather than overlap it.
+
+The layout and visibility settings are independent: `undo: true` enables undo/redo (off by default), `undo_external: false` restricts history to changes made by the card, and `show_power_button: false` hides the power button. Desktop and floating controls retain their existing layouts.
+
 ### Opening Light Details
 
 | Action | Desktop | Mobile |
@@ -231,6 +239,7 @@ Position history stores up to 50 steps.
 | `show_power_button` | boolean | `true` | Round on/off button at the start of the presets row (under the sliders on desktop, beside the color wheel on mobile) that toggles the selected lights (or the default entity) as a group. Filled = all on (press turns off); outlined = some on (press turns the rest on). |
 | `minimal_ui` | boolean | `false` | Hides light circles; shows only icons. Automatically enables `icon_only_mode`. |
 | `controls_below` | boolean | `true` | Render controls below (`true`) or floating over (`false`). |
+| `mobile_controls_layout` | string | `compact` | Below-plan mobile controls: `compact` (wheel beside presets) or `centered` (wheel centered, separate preset banks). Undo/redo stay horizontal in both. |
 | `default_entity` | string | `null` | Entity to control when nothing is selected. |
 | `switch_single_tap` | boolean | `false` | Toggle switches/scenes with a single tap instead of selecting them. |
 | `undo` | boolean | `false` | Show Undo/Redo buttons in the control strip (see [Undo & Redo](#undo--redo)). |

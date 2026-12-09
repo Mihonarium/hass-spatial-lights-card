@@ -202,7 +202,7 @@ test('shared worker renders actual pixels, coalesces updates and falls back to C
   await page.evaluate(()=>{
     const c=window.card;
     for(let i=0;i<15;i++){
-      const h=c.hass,st=h.states['light.a'];
+      const h=c._hass,st=h.states['light.a'];
       c.hass={...h,states:{...h.states,'light.a':{...st,attributes:{...st.attributes,rgb_color:[i*17,90,230]}}}};
     }
   });
@@ -285,12 +285,12 @@ test('HA visual updates coalesce without losing intermediate state history or ch
     c._repositionLabels=(...a)=>{labels++;return label(...a)};
     c._trackExternalChanges=(...a)=>{history++;return track(...a)};
     for(let i=0;i<20;i++){
-      const h=c.hass,s=h.states['light.a'];
+      const h=c._hass,s=h.states['light.a'];
       c.hass={...h,states:{...h.states,'light.a':{...s,attributes:{...s.attributes,brightness:i%2?231:40}}}};
     }
     return new Promise(resolve=>requestAnimationFrame(()=>{
       const step=c._lightUndoStack.at(-1);
-      resolve({draws,labels,history,brightness:c.hass.states['light.a'].attributes.brightness,before:step?.before?.['light.a']?.brightness,after:step?.after?.['light.a']?.brightness});
+      resolve({draws,labels,history,brightness:c._hass.states['light.a'].attributes.brightness,before:step?.before?.['light.a']?.brightness,after:step?.after?.['light.a']?.brightness});
     }));
   });
   assert.equal(stats.history,20);assert.equal(stats.draws,1);assert.equal(stats.labels,0);assert.equal(stats.brightness,231);assert.equal(stats.before,40);assert.equal(stats.after,231);

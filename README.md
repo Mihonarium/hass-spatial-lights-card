@@ -77,7 +77,7 @@ group_presets:
 - **Shuffle colors:** redistributes current RGB or color-temperature values among compatible selected, powered-on lights, keeping fixture brightness and power. Known grouped light entities and active effects are skipped. The palette is preserved, not regenerated; the shuffle is not a uniform random sample of all possible assignments.
 - Both switches default to off. The new section does not appear unless relevant actions exist. Actions are revalidated immediately before dispatch; service calls are not atomic.
 
-Live capture of combinations and full visual editing are future work. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
+Use Save scene to capture the currently selected light states as a persistent HA scene. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
 
 
 ## Easy Floorplan import and linked plans (experimental)
@@ -199,7 +199,7 @@ Development regression checks: `node --test tests/*.test.cjs`. Chromium interact
 
 ## Guided setup and selection controls
 
-The visual editor now offers **Layout setup wizard**: link an existing Easy Floorplan card, choose a floor-plan image, draw a plan, arrange selected lights automatically by Home Assistant area, or start with a freeform canvas. The wizard can replace an existing layout only after confirmation. New setups enable hold-to-lasso, live colours, scene discovery/saving, auto room detection and optional floating-panel placement. The multi-select button is separately optional.
+New cards automatically open a guided setup wizard in the visual editor. Existing cards have a prominent **Layout setup wizard** button and direct Place lights / Edit floor plan shortcuts. Setup has distinct layout, light/source selection and review steps (with an area/linked-plan preview), plus a guided drawing/placement step where needed. You can go back without losing selected lights, search by name, and select entire areas. New cards can also enable glows, undo/redo, multi-select and scenes before finishing. Choose Configure manually instead to skip onboarding. The wizard supports: link an existing Easy Floorplan card, choose a floor-plan image, draw a plan, arrange selected lights automatically by Home Assistant area, or start with a freeform canvas. The wizard can replace an existing layout only after confirmation. New setups enable hold-to-lasso, live colours, scene discovery/saving, auto room detection and optional floating-panel placement. The multi-select button is separately optional.
 
 **Guided light placement:** Image setup opens the geometry editor in Place lights mode. Choose a fixture from the dropdown (unplaced lights are marked with ○), optionally request a short native flash, then tap its physical location. The next unplaced light is selected automatically; Next skips a fixture without marking it placed. Use the same tool later to reposition existing lights. The flash action is offered only for available individual lights advertising Home Assistant's FLASH feature; it requests the current on/off state, but exact behavior depends on the integration. The card does not simulate flashes by changing and later restoring brightness. Undo/redo includes placement progress; applying with unplaced fixtures asks for confirmation and retains their approximate grid positions. Draw setup starts with the Wall tool. Image/drawing setup leaves the old layout unchanged until you Apply in the geometry editor; Cancel or Escape discards the replacement. All placement coordinates are saved as ordinary positions, without editor-only queue metadata.
 
@@ -209,7 +209,7 @@ show_multi_select: true           # optional tap-to-add/remove button
 tap_room_to_select: true
 auto_room_detection: true        # use enclosed spaces in the walls
 relative_brightness: true        # optional proportional dimming
-show_save_scene: true            # persistent HA scenes for the selection
+show_save_scene: true            # persistent HA scenes for the selection (default; false hides the button)
 floating_controls_auto_place: true
 script_buttons:
   - script.flash_lights
@@ -221,7 +221,7 @@ script_buttons:
 - **Room detection:** explicitly drawn or imported room polygons take precedence. Otherwise closed wall boundaries identify enclosed spaces. Doors are treated as walls for room membership; a genuine wall gap may prevent a room from being detected. Use the editor's **Check plan** to find small gaps or duplicate walls.
 - **Protected fixtures:** `group_selection_exclusions` is also editable in each entity's overrides. Selecting a group containing a protected fixture resolves to safe operands rather than sending a command to the whole group. Direct individual selection remains possible. Known but unverifiable group membership is handled conservatively.
 - **Relative brightness:** 100% refers to the brightest selected dimmable light. Other lights preserve their relative levels. The slider and percentage display explain this on hover, and Home Assistant shows a one-time toast if an adjustment to 100% leaves some selected lights below 100%. No permanent explanation occupies the control strip. Turning the slider to zero turns those lights off, and the last observed levels are retained for subsequent relative dimming. Leave disabled for the original equal brightness control.
-- **Save scene:** captures the selected physical light entities' current states, including native colour mode, and creates a new persistent Home Assistant scene through the scene configuration API used by HA's own editor. Groups expand into their verified members. Unavailable or unverifiable selections are not saved. The action needs scene configuration permissions and a writable scene configuration; it never silently overwrites an existing scene. Saved scenes appear through normal scene discovery.
+- **Save scene:** enabled by default for admins; select one or more lights and use + Save scene in the control panel. Disable in Presets if unwanted. It captures the selected physical light entities' current states, including native colour mode, and creates a new persistent Home Assistant scene through the scene configuration API used by HA's own editor. Groups expand into their verified members. Unavailable or unverifiable selections are not saved. The action needs scene configuration permissions and a writable scene configuration; it never silently overwrites an existing scene. Saved scenes appear through normal scene discovery.
 - **Selection scripts:** add/remove and label script buttons under Presets. The script receives the selected entity IDs as its `entity_id` argument. A script can perform arbitrary configured actions; its internal effects are not constrained to those IDs or guaranteed undoable.
 
 ### Plan editor improvements

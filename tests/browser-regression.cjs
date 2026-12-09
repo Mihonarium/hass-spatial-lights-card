@@ -179,6 +179,9 @@ test('replacing an existing plan through the setup wizard is transactional until
     // the same entry point, then exercise the real wizard controls.
     await page.evaluate(()=>window.editor._openSetupWizard());
     await setup.locator('[data-setup-mode="draw"]').click();
+    await setup.locator('#setupApply').click();
+    await setup.locator('#setupAll').check();
+    await setup.locator('#setupApply').click();
     page.once('dialog',d=>d.accept());
     await setup.locator('#setupApply').click();
     await modal.waitFor();
@@ -346,4 +349,53 @@ test('relative brightness keeps both control layouts clean and warns only on the
     assert.equal(await page.locator('.slider-group > *').count(),2);
     assert.deepEqual(errors,[]);
   }
+});
+
+test('new card opens a three-step guided setup automatically, with bulk area selection and review',async t=>{
+  const {page,errors}=await fixture(t);
+  await page.evaluate(()=>{
+    const editor=document.createElement('spatial-light-color-card-editor');
+    editor._haElementsLoaded=true;
+    editor.setConfig({entities:['light.a'],positions:{},setup_pending:true});
+    const h=window.makeHass();
+    h.entities={'light.a':{area_id:'kitchen'},'light.b':{device_id:'dev'},'light.c':{area_id:'living'}};
+    h.devices={dev:{area_id:'kitchen'}};h.areas={kitchen:{name:'Kitchen'},living:{name:'Living room'}};
+    editor.hass=h;document.querySelector('main').append(editor);window.editor=editor;
+  });
+  const setup=page.locator('.setup-dialog');await setup.waitFor();
+  assert.equal(await setup.locator('[data-setup-step="1"]').getAttribute('aria-current'),'step');
+  assert.equal(await setup.locator('[data-setup-mode="areas"]').getAttribute('aria-pressed'),'true');
+  await setup.locator('#setupApply').click();
+  assert.equal(await setup.locator('[data-setup-step="2"]').getAttribute('aria-current'),'step');
+  await setup.locator('[data-setup-area-check="1"]').uncheck(); // Living room
+  assert.equal(await setup.locator('#setupCount').innerText(),'(2 of 3)');
+  await setup.locator('#setupApply').click();
+  assert.equal(await setup.locator('[data-setup-step="3"]').getAttribute('aria-current'),'step');
+  await setup.locator('#setupPreview svg').waitFor();
+  await setup.locator('#setupBack').click();
+  assert.equal(await setup.locator('#setupCount').innerText(),'(2 of 3)');
+  await setup.locator('#setupApply').click();
+  await setup.locator('#setupMultiSelect').check();
+  await setup.locator('#setupApply').click();
+  await setup.waitFor({state:'detached'});
+  const c=await page.evaluate(()=>window.configEvents.at(-1));
+  assert.deepEqual(c.entities,['light.a','light.b']);
+  assert.equal(c.setup_pending,undefined);assert.equal(c.show_save_scene,true);
+  assert.equal(c.undo,true);assert.equal(c.show_multi_select,true);
+  assert.equal(c.glow_renderer,'shared');assert.equal(c.floorplan_geometry.areas[0].name,'Kitchen');
+  assert.deepEqual(errors,[]);
+});
+test('scene capture is available by default for admins, independently of matching-scene visibility',async t=>{
+  const {page,errors}=await fixture(t);
+  await mountCard(page,{show_save_scene:undefined,show_matching_scenes:false});
+  await light(page,'light.a').click();await selected(page,['light.a']);
+  const save=page.locator('[data-save-light-scene]');await save.waitFor();
+  page.once('dialog',d=>d.accept('Single fixture'));
+  await save.click();
+  await page.waitForFunction(()=>window.apiCalls.length===1);
+  assert.deepEqual(Object.keys(await page.evaluate(()=>window.apiCalls[0][2].entities)),['light.a']);
+  await page.waitForFunction(()=>window.notifications.some(s=>s.includes('Saved scene')));
+  await page.evaluate(()=>{const c=window.card;c.hass={...c._hass,user:{is_admin:false}};});
+  await save.waitFor({state:'detached'});
+  assert.deepEqual(errors,[]);
 });

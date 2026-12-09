@@ -384,8 +384,123 @@ class SpatialLightColorCard extends HTMLElement {
     return '<svg class="imported-floorplan" aria-hidden="true" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none"><g transform="'+transform+'"><rect width="'+p.width+'" height="'+p.height+'" fill="'+paper+'"/>'+img+area+furniture+walls+openings+names+texts+'</g></svg>';
   }
 
+
+  static normalizeEasyFloorplanSource(raw) {
+    if(!raw || typeof raw!=='object' || Array.isArray(raw))throw Error('easy_floorplan_source must be an object.');
+    if(typeof raw.view!=='string'||!raw.view.trim())throw Error('easy_floorplan_source.view must identify a dashboard view.');
+    if(raw.dashboard!=null&&typeof raw.dashboard!=='string')throw Error('Source dashboard must be a URL path.');
+    if(raw.card_index!=null&&(!Number.isInteger(raw.card_index)||raw.card_index<0))throw Error('Source card_index must be a non-negative integer.');
+    if(raw.floor!=null&&typeof raw.floor!=='string')throw Error('Source floor must be a floor ID.');
+    return {view:raw.view.trim(),...(raw.dashboard?{dashboard:raw.dashboard.trim()}:{}),...(raw.card_index!=null?{card_index:raw.card_index}:{}),...(raw.floor!=null?{floor:raw.floor}:{})};
+  }
+
+  static resolveEasyFloorplanSource(dashboard,source) {
+    const view=dashboard?.views?.find((v,i)=>(v.path||String(i))===source.view);
+    if(!view)throw Error('Easy Floorplan source view not found: '+source.view);
+    const cards=this.findEasyFloorplanCards(view);
+    if(source.card_index==null&&cards.length>1)throw Error('Several Easy Floorplan cards found; set card_index (zero-based).');
+    const card=cards[source.card_index??0]?.config;
+    if(!card)throw Error('Easy Floorplan source card not found.');
+    return card;
+  }
+
+  _stopFloorplanSourceWatch() {
+    this._floorplanRequest=(this._floorplanRequest||0)+1;
+    this._floorplanWatchRequest=(this._floorplanWatchRequest||0)+1;
+    try{this._floorplanUnsubscribe?.();}catch(_){}
+    this._floorplanUnsubscribe=null;
+    this._floorplanConnection=null;
+    if(this._floorplanReloadTimer)clearTimeout(this._floorplanReloadTimer);
+    this._floorplanReloadTimer=null;
+    this._floorplanLoading=false;
+  }
+
+  _watchFloorplanSource() {
+    const connection=this._hass?.connection;
+    if(!this.isConnected||!this._floorplanSource||!connection||connection===this._floorplanConnection)return;
+    this._stopFloorplanSourceWatch();
+    this._floorplanConnection=connection;
+    const token=this._floorplanWatchRequest;
+    if(typeof connection.subscribeEvents==='function'){
+      Promise.resolve(connection.subscribeEvents(event=>{
+        if(token!==this._floorplanWatchRequest)return;
+        const path=event.data?.url_path||null;
+        if(path!==(this._floorplanSource?.dashboard||null))return;
+        if(this._floorplanReloadTimer)clearTimeout(this._floorplanReloadTimer);
+        this._floorplanReloadTimer=setTimeout(()=>{this._floorplanReloadTimer=null;this._reloadFloorplanSource();},150);
+      },'lovelace_updated')).then(unsub=>{
+        if(this.isConnected&&token===this._floorplanWatchRequest)this._floorplanUnsubscribe=unsub;
+        else unsub();
+      }).catch(()=>{/* Manual refresh and reconnect still work. */});
+    }
+    this._reloadFloorplanSource();
+  }
+
+  _updateFloorplanSourceStatus() {
+    const node=this.shadowRoot?.getElementById('floorplanSourceStatus');
+    if(!node)return;
+    node.hidden=!this._floorplanSource;
+    const label=node.querySelector('span');
+    if(label)label.textContent=this._floorplanError
+      ? (this._floorplanHasPlan?'Using last loaded plan. ':'')+this._floorplanError
+      : this._floorplanLoading?'Loading linked floor plan…':'Linked floor plan';
+    const button=node.querySelector('button');
+    if(button)button.disabled=!!this._floorplanLoading;
+  }
+
+  async _reloadFloorplanSource() {
+    if(!this.isConnected||!this._floorplanSource||!this._hass?.callWS)return false;
+    const request=++this._floorplanRequest,source=this._floorplanSource,base=this._floorplanLocalConfig;
+    this._floorplanLoading=true;
+    this._floorplanError=null;
+    this._updateFloorplanSourceStatus();
+    try{
+      const dashboard=await this._hass.callWS({type:'lovelace/config',url_path:source.dashboard||null});
+      if(request!==this._floorplanRequest||!this.isConnected)return false;
+      const original=SpatialLightColorCard.resolveEasyFloorplanSource(dashboard,source);
+      const imported=SpatialLightColorCard.importEasyFloorplan(original,source.floor??base.easy_floorplan_floor,base).config;
+      // Source owns all drawing coordinates; receiving card owns control options.
+      const nextEntities=new Set(imported.entities);
+      this._cancelActiveInteractions();
+      this._selectedLights=new Set([...this._selectedLights].filter(id=>nextEntities.has(id)));
+      this._history=[];this._historyIndex=-1;
+      this._floorplanHasPlan=true;
+      this._floorplanError=null;
+      this._floorplanLoading=false;
+      this._applyConfig(imported);
+      return true;
+    }catch(err){
+      if(request!==this._floorplanRequest)return false;
+      this._floorplanError=String(err?.message||err);
+      return false;
+    }finally{
+      if(request===this._floorplanRequest){
+        this._floorplanLoading=false;
+        this._updateFloorplanSourceStatus();
+      }
+    }
+  }
+
   /** Home Assistant integration */
   setConfig(config) {
+    this._stopFloorplanSourceWatch();
+    this._floorplanSource=null;
+    this._floorplanError=null;
+    this._floorplanHasPlan=false;
+    if(config.easy_floorplan_source){
+      this._floorplanSource=SpatialLightColorCard.normalizeEasyFloorplanSource(config.easy_floorplan_source);
+      this._floorplanLocalConfig=JSON.parse(JSON.stringify(config));
+      this._selectedLights.clear();
+      // No guessing or dispatch to stale entities before a source resolves.
+      this._applyConfig({...config,entities:[],positions:{},default_entity:null,canvas_elements:[],floorplan_geometry:null,easy_floorplan:null});
+      this._watchFloorplanSource();
+      return;
+    }
+    this._floorplanLocalConfig=null;
+    this._applyConfig(config);
+  }
+
+  _applyConfig(config) {
     if (config.easy_floorplan) config = SpatialLightColorCard.importEasyFloorplan(config.easy_floorplan,config.easy_floorplan_floor,config).config;
     if (!config.entities || !Array.isArray(config.entities)) {
       throw new Error('You must specify entities as an array');
@@ -1503,6 +1618,7 @@ class SpatialLightColorCard extends HTMLElement {
   set hass(hass) {
     const prev = this._hass;
     this._hass = hass;
+    if(this._floorplanSource)this._watchFloorplanSource();
     if (!prev) {
       this._renderAll();
       this._initZigbeeGroupTracking();
@@ -2662,6 +2778,7 @@ class SpatialLightColorCard extends HTMLElement {
       </style>
       <ha-card>
         ${showHeader ? this._renderHeader() : ''}
+        ${this._floorplanSource?'<div class="floorplan-source-status" id="floorplanSourceStatus" role="status"><span></span><button type="button">Refresh</button></div>':''}
         <div class="canvas-wrapper">
           <div class="canvas${(this._config.canvas_touch_scroll && this._lockPositions && !this._editPositionsMode) ? ' touch-scroll' : ''}" id="canvas" role="application" aria-label="Spatial light control area" style="${this._canvasBackgroundStyle()}">
             ${this._config.floorplan_geometry ? this._renderImportedPlan() : '<div class="grid"></div>'}
@@ -2748,6 +2865,10 @@ class SpatialLightColorCard extends HTMLElement {
     }
 
     this._attachEventListeners();
+    if(this._floorplanSource){
+      this.shadowRoot.getElementById('floorplanSourceStatus')?.querySelector('button')?.addEventListener('click',()=>this._reloadFloorplanSource());
+      this._updateFloorplanSourceStatus();
+    }
     if ((showControls || this._config.always_show_controls) && this._els.colorWheel) {
       const raf = typeof requestAnimationFrame === 'function'
         ? requestAnimationFrame
@@ -2855,6 +2976,10 @@ class SpatialLightColorCard extends HTMLElement {
         opacity: var(--canvas-background-opacity, 1);
         pointer-events: none; z-index: 0;
       }
+      .floorplan-source-status { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 12px; font-size:12px; color:var(--text-secondary); }
+      .floorplan-source-status button { font:inherit; color:var(--accent-primary); background:transparent; border:0; cursor:pointer; padding:6px; }
+      .floorplan-source-status button:disabled { opacity:.5; cursor:default; }
+      .floorplan-source-status[hidden] { display:none; }
       .imported-floorplan { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; overflow:hidden; font-family:inherit; }
       .imported-floorplan * { pointer-events:none; }
       .grid {
@@ -4305,8 +4430,10 @@ class SpatialLightColorCard extends HTMLElement {
       this._boundWindowBlur = () => this._cancelActiveInteractions();
       window.addEventListener('blur', this._boundWindowBlur);
     }
+    this._watchFloorplanSource();
   }
   disconnectedCallback() {
+    this._stopFloorplanSourceWatch();
     if (this._boundKeyDown) {
       document.removeEventListener('keydown', this._boundKeyDown);
       this._boundKeyDown = null;
@@ -4888,6 +5015,7 @@ class SpatialLightColorCard extends HTMLElement {
     // Right-click (2) and middle-click (1) should not start drags or long-press
     // timers — `_handleCanvasContextMenu` handles right-click separately.
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if(this._floorplanSource&&(this._editPositionsMode||!this._lockPositions))return;
     try { e.target.setPointerCapture?.(e.pointerId); } catch (_) { /* pointer may already be gone */ }
 
     const targetLight = e.target.closest('.light');
@@ -5278,6 +5406,7 @@ class SpatialLightColorCard extends HTMLElement {
         clearTimeout(this._selectionHoldTimer);
         this._selectionHoldTimer = null;
       }
+      const wasScroll=this._selectionTouchClaim==='scroll';
       this._selectionTouchClaim = null;
       if (this._selectionBox) {
         // Rubber-band completed. Flush any hit-test still waiting on its
@@ -5295,7 +5424,9 @@ class SpatialLightColorCard extends HTMLElement {
         this._applyMarqueeSelection(r);
         this._selectionBox.remove();
         this._selectionBox = null;
-      } else if (this._selectionTouchClaim!=='scroll' && this._selectRoomAt(e.clientX,e.clientY)) {
+      } else if (wasScroll) {
+        // Do not change selection when the gesture belonged to page scrolling.
+      } else if (this._selectRoomAt(e.clientX,e.clientY)) {
         // Completed room tap, not a marquee or a light action.
       } else if (!this._selectionModeAdditive && this._selectedLights.size > 0) {
         // A completed tap on empty canvas deselects. This lives here (not in
@@ -8202,6 +8333,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   /** ---------- YAML generation ---------- */
   _generateYAML() {
+    if(this._floorplanSource&&this._floorplanLocalConfig)return Object.entries(this._floorplanLocalConfig).map(([k,v])=>k+': '+JSON.stringify(v)).join('\n');
     const indent = '  ';
     const yamlLines = [`type: custom:spatial-light-color-card`];
     if (this._config.floorplan_geometry) yamlLines.push('floorplan_geometry: '+JSON.stringify(this._config.floorplan_geometry));
@@ -8649,6 +8781,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
   setConfig(config) {
     if (config.easy_floorplan) config = SpatialLightColorCard.importEasyFloorplan(config.easy_floorplan,config.easy_floorplan_floor,config).config;
     this._config = JSON.parse(JSON.stringify(config));
+    if(this._config.easy_floorplan_source && !Array.isArray(this._config.entities))this._config.entities=[];
     // Strip edit-session flags that older versions persisted into saved
     // configs — the next save then writes clean YAML. Edit mode itself
     // lives in _editPositionsActive, never in config.

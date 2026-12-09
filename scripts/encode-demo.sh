@@ -15,8 +15,8 @@ gifski=${GIFSKI:-gifski}
 # story: GIF width, gifski quality, seconds of crossfade from the last frame back to the first (0 = none)
 settings() {
   case $1 in
-    hero)   echo "880 90 0.4" ;;
-    tour)   echo "720 82 0" ;;
+    hero)   echo "880 84 0.4" ;;
+    tour)   echo "720 72 0" ;;
     mobile) echo "390 90 0.4" ;;
     setup)  echo "720 100 0" ;;
     *)      echo "800 85 0" ;;

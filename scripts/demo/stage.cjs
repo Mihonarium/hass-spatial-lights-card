@@ -73,21 +73,8 @@ spatial-light-color-card{display:block}
 .ripple{position:fixed;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;pointer-events:none;z-index:99998;
   border:2px solid rgba(255,255,255,.85);animation:ripple .42s cubic-bezier(.2,.7,.3,1) forwards}
 @keyframes ripple{from{transform:scale(.25);opacity:.9}to{transform:scale(1);opacity:0}}
-#dialog-scrim{position:fixed;inset:0;z-index:9000;background:rgba(0,0,0,.32);display:none;justify-content:center;align-items:flex-start}
-#dialog-scrim.open{display:flex}
-#dialog{margin-top:64px;width:440px;background:#292a2d;color:#e8eaed;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.6);padding:18px 20px 16px;
-  font:13px/1.45 system-ui,"Segoe UI",sans-serif}
-#dialog b{display:block;font-weight:600;font-size:14px;margin-bottom:6px}
-#dialog .field{margin:12px 0 16px;height:32px;border:2px solid #8ab4f8;border-radius:5px;padding:0 9px;display:flex;align-items:center;font-size:14px;background:#202124}
-#dialog .caret{width:1px;height:17px;background:#e8eaed;margin-left:1px}
-#dialog .row{display:flex;justify-content:flex-end;gap:8px}
-#dialog .btn{min-width:68px;height:32px;border-radius:16px;display:flex;align-items:center;justify-content:center;padding:0 16px;font-weight:500;border:1px solid #5f6368;color:#8ab4f8}
-#dialog .btn.ok{background:#8ab4f8;color:#202124;border-color:#8ab4f8}
 </style></head><body>
 <div id="stage"><div id="caption"><span id="cap-text" class="out"></span><span id="cap-step"></span></div><div id="mount"></div></div>
-<div id="dialog-scrim"><div id="dialog"><b id="dialog-title"></b><span id="dialog-msg"></span>
-  <div class="field"><span id="dialog-value"></span><span class="caret"></span></div>
-  <div class="row"><div class="btn" id="dialog-cancel">Cancel</div><div class="btn ok" id="dialog-ok">OK</div></div></div></div>
 <div id="cursor" class="${mobile ? 'finger up' : ''}" hidden><svg viewBox="0 0 24 24"><path d="M4 2.5v17l4.6-4.3 3.1 6.9 2.9-1.3-3.1-6.8H18z" fill="#fff" stroke="#10131a" stroke-width="1.4" stroke-linejoin="round"/></svg></div>
 </body></html>`;
 }
@@ -164,6 +151,7 @@ function installPage({ home, cardConfig, mdi, latency, editor }) {
     states = { ...states, [id]: lightState(l, turnOn, look) };
   };
   const calls = [];
+  const labels = [];   // Home Assistant's label registry
   const card = document.createElement('spatial-light-color-card');
   const delay = ms => new Promise(r => setTimeout(r, ms));
   let editorEl = null;
@@ -175,7 +163,22 @@ function installPage({ home, cardConfig, mdi, latency, editor }) {
     areas: !editor ? {} : Object.fromEntries([...new Set(home.lights.map(l => l.area).filter(Boolean))].map(a => [a, { area_id: a, name: a.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()) }])),
     language: 'en', locale: { language: 'en' }, themes: { darkMode: true }, config: { state: 'RUNNING' },
     localize: () => '', formatEntityState: s => s.state,
-    callWS: async () => [],
+    callWS: async (msg = {}) => {
+      calls.push({ at: Date.now(), ws: msg.type, data: msg });
+      await delay(latency);
+      if (msg.type === 'config/label_registry/list') return labels;
+      if (msg.type === 'config/label_registry/create') {
+        const label = { label_id: msg.name.toLowerCase().replace(/[^a-z0-9]+/g, '_'), name: msg.name, icon: msg.icon || null, color: msg.color || null };
+        labels.push(label);
+        return label;
+      }
+      if (msg.type === 'config/entity_registry/update') {
+        hassBase.entities = { ...hassBase.entities, [msg.entity_id]: { ...(hassBase.entities[msg.entity_id] || { entity_id: msg.entity_id }), labels: msg.labels || [] } };
+        publish();
+        return { entity_entry: hassBase.entities[msg.entity_id] };
+      }
+      return [];
+    },
     connection: { subscribeMessage: async () => () => {}, subscribeEvents: async () => () => {} },
     callService: async (domain, service, data = {}, target) => {
       calls.push({ at: Date.now(), domain, service, data });
@@ -231,10 +234,7 @@ function installPage({ home, cardConfig, mdi, latency, editor }) {
       publish();
     },
     externalLight(id, data, on = true) { applyLight(id, data, on); publish(); },
-    // The value window.prompt returns next (the browser's own dialog cannot be captured; the stage draws a stand-in).
-    promptAnswer: null,
   };
-  window.prompt = () => window.demo.promptAnswer;
   window.alert = () => {};
   window.confirm = () => true;
 
@@ -474,30 +474,6 @@ async function openStage(options) {
     external: (id, state, attributes = {}) => page.evaluate(([id, state, attributes]) => window.demo.external(id, state, attributes), [id, state, attributes]),
     externalLight: (id, data, on = true) => page.evaluate(([id, data, on]) => window.demo.externalLight(id, data, on), [id, data, on]),
 
-    // ---- Stand-in for the browser's prompt dialog ----
-    async promptDialog({ title, message, value, typed }) {
-      await page.evaluate(([title, message]) => {
-        document.getElementById('dialog-title').textContent = title;
-        document.getElementById('dialog-msg').textContent = message;
-        document.getElementById('dialog-value').textContent = '';
-        document.getElementById('dialog-scrim').classList.add('open');
-      }, [title, message]);
-      await stage.wait(320);
-      for (let i = 1; i <= value.length; i++) {
-        await page.evaluate(v => { document.getElementById('dialog-value').textContent = v; }, value.slice(0, i));
-        await stage.wait(i === value.length ? 260 : 62);
-      }
-      if (typed) await typed();
-      const ok = await page.evaluate(() => { const r = document.getElementById('dialog-ok').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
-      await stage.moveTo(ok[0], ok[1]);
-      await stage.wait(80);
-      await page.evaluate(([x, y]) => {
-        const r = document.createElement('div'); r.className = 'ripple'; r.style.left = x + 'px'; r.style.top = y + 'px';
-        document.body.append(r); r.addEventListener('animationend', () => r.remove());
-      }, ok);
-      await stage.wait(110);
-      await page.evaluate(() => document.getElementById('dialog-scrim').classList.remove('open'));
-    },
   };
   await stage.settle(500);
   return stage;

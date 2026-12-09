@@ -82,11 +82,29 @@ group_presets:
 Live capture of combinations and full visual editing are future work. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
 
 
-## Import Easy Floorplan (experimental)
+## Easy Floorplan import and linked plans (experimental)
 
-If you already have a plan in [Easy Floorplan](https://github.com/nicosandller/easy-floorplan), open the Spatial Lights Card visual editor and expand **Import Easy Floorplan**. Enter its dashboard URL path, click **Find cards**, choose the source card and floor, review the import counts, and click **Import and replace layout**. You can also paste a JSON card configuration. The original dashboard is read-only throughout the import.
+Use [Easy Floorplan](https://github.com/nicosandller/easy-floorplan) to draw a plan, then use this card's spatial selection and light controls.
 
-Alternatively, use the Home Assistant YAML editor and nest the source card's configuration under `easy_floorplan` (including its original type):
+### Live link (recommended when you keep editing the source plan)
+
+```yaml
+type: custom:spatial-light-color-card
+easy_floorplan_source:
+  dashboard: lovelace-home  # omit for the default dashboard
+  view: house
+  card_index: 0             # required if the view contains several Easy Floorplan cards
+  floor: ground             # optional, defaults to source's default floor
+show_matching_scenes: true
+shuffle_colors: true
+tap_room_to_select: true
+```
+
+The dashboard path and view path are Home Assistant identifiers, not URLs. The card loads the original Easy Floorplan configuration via Home Assistant's read-only dashboard API and listens for `lovelace_updated` events. Saved source edits are imported automatically; a Refresh button reloads manually. If an update fails, the last loaded plan remains visible with an error message. Source positions and geometry are authoritative; keep editing them in Easy Floorplan. The receiving card keeps its own controls and presets. No changes are written back to the source. The signed-in user must be able to read the source dashboard.
+
+### Independent copy
+
+Open the visual editor's **Import Easy Floorplan** section, find a dashboard card or paste JSON, choose the floor, and import. Alternatively, nest a source configuration under `easy_floorplan`:
 
 ```yaml
 type: custom:spatial-light-color-card
@@ -98,18 +116,31 @@ easy_floorplan:
   skin: pastel
   floors:
     - id: ground
-      name: Ground floor
       walls:
         - { x1: 50, y1: 100, x2: 950, y2: 100 }
       items:
         - { entity: light.ceiling, x: 300, "y": 250 }
 ```
 
-The import is a **one-time conversion**, not a live link. The visual editor writes native entities, percentage positions, sensor badges, aspect ratio, glow walls and a declarative `floorplan_geometry` background. Imported geometry is rendered locally with no Easy Floorplan runtime dependency. It preserves basic 2D walls, openings, rectangular room-side walls, areas, approximate furniture outlines, text, skin palettes, background image and fixed 90-degree rotation. Passage gaps and statically open doors are reflected in shadow geometry. Existing selection gestures and light controls remain native; no source actions, custom CSS or templates are imported.
+Both approaches convert to our native percentage coordinates and geometry. The 2D renderer supports room polygons, walls, openings, furniture (all 37 upstream built-in 2D symbols at commit c57123f, and validated custom symbols), text, basic skins, backgrounds, aspect ratio and fixed 90° rotations. Doors and windows are static, and passages and statically open doors are cut out of shadow geometry. Dynamic source animations, detailed 3D models, source actions, unsupported device domains, custom CSS, multi-floor switching and orientation-specific rotation are not reproduced. Each card uses one floor. The linked-plan mode reads saved source changes, not unsaved editor changes. Independent copies do not require the source card afterwards.
 
-One floor per Spatial Lights Card. Duplicate control entity placements are reduced to the first; unsupported device domains are skipped. The rendering is not pixel-identical: detailed/custom furniture symbols, 3D, dynamic door/window state, room interactions, sensor attributes, illumination animations and orientation-specific rotation are not yet reproduced. Importing replaces this card's layout and geometry-related overrides; other control settings remain. Review before saving. Re-import after changing the source plan.
+The original selection gestures and light controls remain native. This is not a pixel-identical implementation of the Easy Floorplan renderer.
 
-Credit: [nicosandller/easy-floorplan](https://github.com/nicosandller/easy-floorplan) (MIT), for its configuration model and skin palettes.
+Credit: [nicosandller/easy-floorplan](https://github.com/nicosandller/easy-floorplan) (MIT) for the config model, palette inspiration and furniture symbol data. The symbol license is retained in the source.
+
+## Optional selection tools (experimental)
+
+```yaml
+selection_shape: lasso        # rectangle by default
+tap_room_to_select: true      # false by default
+group_selection_exclusions:
+  - light.hallway
+selection_zones:               # optional custom polygons, in canvas percentages
+  - name: Reading area
+    points: [[10, 10], [50, 10], [50, 60], [10, 60]]
+```
+
+The lasso draws a freehand polygon using the existing pointer/touch selection arbitration. Imported room polygons and optional custom zones can be tapped on empty canvas to select their contained entities; tapping an already exclusively selected room clears selection. The smallest containing zone takes precedence when zones overlap. Group exclusions affect spatial selection and select-all, but excluded entities remain individually selectable. All of these are opt-in. Rectangle selection remains unchanged by default.
 
 ## Installation
 

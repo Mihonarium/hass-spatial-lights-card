@@ -455,7 +455,14 @@ class SpatialLightColorCard extends HTMLElement {
         if(Math.abs(ux*Math.sin(angle)-uy*Math.cos(angle))>.08)continue;
         const rx=o.x-w.x1,ry=o.y-w.y1;
         if(Math.abs(rx*uy-ry*ux)>Math.max(4,(w.thickness||8)/2+1))continue;
-        const center=rx*ux+ry*uy,start=Math.max(0,center-o.length/2),end=Math.min(len,center+o.length/2);
+        const center=rx*ux+ry*uy;
+        let low=center-o.length/2,high=center+o.length/2;
+        if(shadow&&o.type==='door'&&o.dynamicAmount!=null&&o.motion!=='swing'){
+          const gap=o.length*o.dynamicAmount;
+          const forward=ux*Math.cos(angle)+uy*Math.sin(angle)>=0;
+          if(forward!==o.flipH)low=high-gap;else high=low+gap;
+        }
+        const start=Math.max(0,low),end=Math.min(len,high);
         if(end>start)gaps.push([start,end]);
       }
       gaps.sort((a,b)=>a[0]-b[0]);
@@ -463,6 +470,13 @@ class SpatialLightColorCard extends HTMLElement {
       let cursor=0;
       for(const [a,b] of gaps){emit(cursor,a);cursor=Math.max(cursor,b);}
       emit(cursor,len);
+    }
+    if(shadow)for(const o of p.openings){
+      if(o.type!=='door'||o.motion!=='swing'||!(o.dynamicAmount>0))continue;
+      const a=o.angle*Math.PI/180,theta=o.dynamicAmount*Math.PI/2,l=o.length/2;
+      const map=(x,y)=>{x*=o.flipH?-1:1;y*=o.flipV?-1:1;return {x:o.x+x*Math.cos(a)-y*Math.sin(a),y:o.y+x*Math.sin(a)+y*Math.cos(a)};};
+      const hinge=map(-l,0),tip=map(-l+o.length*Math.cos(theta),-o.length*Math.sin(theta));
+      out.push({x1:hinge.x,y1:hinge.y,x2:tip.x,y2:tip.y});
     }
     return out;
   }
@@ -511,8 +525,63 @@ class SpatialLightColorCard extends HTMLElement {
     visit(raw,'Dashboard',0);return cards;
   }
 
-  _renderImportedPlan() {
+
+  static doorOpenFraction(o,states) {
+    if(o.type==='passage')return 1;
+    if(o.type!=='door'||o.motion==='fixed')return 0;
+    if(!o.entity)return o.open?1:0;
+    const st=states?.[o.entity];
+    if(!st||['unknown','unavailable'].includes(st.state))return 0;
+    let amount;
+    if(o.entity.startsWith('cover.')&&Number.isFinite(st.attributes?.current_position))
+      amount=Math.max(0,Math.min(1,st.attributes.current_position/100));
+    else if(['on','open','opening'].includes(st.state))amount=1;
+    else if(['off','closed','closing'].includes(st.state))amount=0;
+    else return 0;
+    return o.invert?1-amount:amount;
+  }
+
+  static dynamicOpeningPlan(plan,states) {
+    return {...plan,openings:plan.openings.map(o=>{
+      if(o.type!=='door'||!o.entity)return o;
+      const amount=this.doorOpenFraction(o,states);
+      return {...o,open:amount>0,dynamicAmount:amount};
+    })};
+  }
+
+  static planShadowWalls(p) {
+    const frame=this.importedPlanFrame(p);
+    return this.importedWallSegments(p,true).map(w=>{
+      const a=frame.percent(w.x1,w.y1),b=frame.percent(w.x2,w.y2);
+      return {x1:a.x,y1:a.y,x2:b.x,y2:b.y};
+    });
+  }
+
+  _getEffectiveGlowWalls() {
+    return this._dynamicGlowWalls||this._config.glow_walls||[];
+  }
+
+  _syncDynamicDoors(repaint=true) {
     const p=this._config.floorplan_geometry;
+    if(!this._config.dynamic_doors||!p){this._dynamicPlan=null;this._dynamicGlowWalls=null;return false;}
+    const next=SpatialLightColorCard.dynamicOpeningPlan(p,this._hass?.states);
+    const key=JSON.stringify(next.openings.map(o=>o.dynamicAmount??null));
+    if(key===this._dynamicDoorKey&&this._dynamicPlan)return false;
+    this._dynamicDoorKey=key;this._dynamicPlan=next;
+    const keyOf=w=>[w.x1,w.y1,w.x2,w.y2].map(v=>Math.round(v*1e5)).join(',');
+    const old=new Set(SpatialLightColorCard.planShadowWalls(p).map(keyOf));
+    const extra=(this._config.glow_walls||[]).filter(w=>!old.has(keyOf(w)));
+    this._dynamicGlowWalls=[...SpatialLightColorCard.planShadowWalls(next),...extra];
+    this._wallConfigVersion=(this._wallConfigVersion||0)+1;
+    this._wallMaskPerEntity={};this._wallMaskCache?.clear();this._sharedFieldMasks?.clear();
+    if(repaint){
+      const svg=this.shadowRoot?.querySelector('.imported-floorplan');
+      if(svg)svg.outerHTML=this._renderImportedPlan(next);
+    }
+    return true;
+  }
+
+  _renderImportedPlan(p=this._dynamicPlan||this._config.floorplan_geometry) {
     if(!p)return '';
     const {W,H,transform}=SpatialLightColorCard.importedPlanFrame(p);
     const skins={
@@ -531,7 +600,14 @@ class SpatialLightColorCard extends HTMLElement {
       if(o.type==='passage')return '';
       const l=o.length/2, mirror=' scale('+(o.flipH?-1:1)+' '+(o.flipV?-1:1)+')';
       let body;
-      if(o.type==='door'&&o.motion==='swing'&&o.open)body=line(-l,0,-l,-o.length)+ '<path d="M '+l+' 0 A '+o.length+' '+o.length+' 0 0 0 '+(-l)+' '+(-o.length)+'" fill="none" stroke="'+e(ink)+'" stroke-width="1" stroke-dasharray="3 3"/>';
+      if(o.type==='door'&&o.motion==='swing'&&o.open){
+        const theta=(o.dynamicAmount??1)*Math.PI/2;
+        const tipX=-l+o.length*Math.cos(theta),tipY=-o.length*Math.sin(theta);
+        body=line(-l,0,tipX,tipY,ink,'stroke-width="2"')+
+          '<path d="M '+l+' 0 A '+o.length+' '+o.length+' 0 0 0 '+tipX+' '+tipY+'" fill="none" stroke="'+e(ink)+'" stroke-width="1" stroke-dasharray="3 3"/>';
+      }else if(o.type==='door'&&o.open&&o.dynamicAmount!=null){
+        body=o.dynamicAmount>=1?'':line(-l,0,l-o.length*o.dynamicAmount,0,ink,'stroke-width="3"');
+      }
       else if(o.type==='window')body=line(-l,-2,l,-2,accent)+line(-l,2,l,2,accent)+line(-l,-3,-l,3)+line(l,-3,l,3);
       else if(o.type==='skylight')body='<rect x="'+(-l)+'" y="'+(-l/2)+'" width="'+o.length+'" height="'+l+'" fill="none" stroke="'+e(accent)+'" stroke-dasharray="3 3"/>';
       else body=line(-l,0,l,0,ink,'stroke-width="3"');
@@ -781,6 +857,7 @@ class SpatialLightColorCard extends HTMLElement {
       temperature_max: Number.isFinite(tempMax) ? tempMax : null,
       background_image: backgroundImage,
       floorplan_geometry: SpatialLightColorCard.normalizeImportedPlan(config.floorplan_geometry),
+      dynamic_doors: config.dynamic_doors === true,
 
       // Light size customization
       light_size: normalizedLightSize,
@@ -857,6 +934,7 @@ class SpatialLightColorCard extends HTMLElement {
     };
 
     // Bump wall config version to invalidate per-entity wall mask caches
+    this._dynamicDoorKey=null;this._dynamicPlan=null;this._dynamicGlowWalls=null;
     this._wallConfigVersion = (this._wallConfigVersion || 0) + 1;
     this._wallMaskPerEntity = {};
     if (this._wallMaskCache) this._wallMaskCache.clear();
@@ -1828,6 +1906,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _isRelevantHassChange(prev, next) {
     if (!prev || !next || !prev.states || !next.states) return true;
+    if(this._config.dynamic_doors&&(this._config.floorplan_geometry?.openings||[]).some(o=>o.entity&&prev.states[o.entity]!==next.states[o.entity]))return true;
     const ents = this._config.entities || [];
     for (let i = 0; i < ents.length; i++) {
       if (prev.states[ents[i]] !== next.states[ents[i]]) return true;
@@ -3534,6 +3613,7 @@ class SpatialLightColorCard extends HTMLElement {
     // `drawColorWheel` would short-circuit and leave the new canvas empty.
     this._colorWheelLastSize = null;
     this._colorWheelZeroRetries = 0;
+    this._syncDynamicDoors(false);
 
     const controlContext = this._getControlContext();
     const avgState = controlContext.avgState;
@@ -8795,9 +8875,11 @@ class SpatialLightColorCard extends HTMLElement {
     const opacity = gc.scale_with_brightness ? gc.intensity * Math.max(ratio, 0.05) : gc.intensity;
     const { r, g, b } = rgb;
 
-    // Reset shape-specific properties
+    // Reset shape-specific properties, including the previous wall mask.
     glowEl.style.clipPath = '';
     glowEl.style.borderRadius = '';
+    glowEl.style.maskImage='';glowEl.style.webkitMaskImage='';
+    glowEl.style.maskComposite='';glowEl.style.webkitMaskComposite='';
 
     switch (gc.shape) {
       case 'round': {
@@ -8983,7 +9065,7 @@ class SpatialLightColorCard extends HTMLElement {
    * every brightness/color state update.
    */
   _applyWallShadows(glowEl, entityId, gc, canvasRect) {
-    const walls = this._config.glow_walls;
+    const walls = this._getEffectiveGlowWalls();
     if (!walls || walls.length === 0 || !canvasRect) {
       return;
     }
@@ -9103,7 +9185,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (!hasGlobalGlow && !hasOverrides) return;
 
     // Pre-compute canvas rect once per frame (avoid reflow per-light)
-    const walls = this._config.glow_walls;
+    const walls = this._getEffectiveGlowWalls();
     let canvasRect = null;
     if (walls && walls.length > 0) {
       const canvas = this._els.canvas;
@@ -9129,6 +9211,7 @@ class SpatialLightColorCard extends HTMLElement {
   updateLights() {
     const display = this._displaySelection();
     if (!this._hass) return;
+    this._syncDynamicDoors();
     const lights = this.shadowRoot.querySelectorAll('.light');
     lights.forEach(light => {
       const id = light.dataset.entity;
@@ -9392,6 +9475,7 @@ class SpatialLightColorCard extends HTMLElement {
     const indent = '  ';
     const yamlLines = [`type: custom:spatial-light-color-card`];
     if (this._config.floorplan_geometry) yamlLines.push('floorplan_geometry: '+JSON.stringify(this._config.floorplan_geometry));
+    if(this._config.dynamic_doors)yamlLines.push('dynamic_doors: true');
     if (this._config.glow_walls?.length) yamlLines.push('glow_walls: '+JSON.stringify(this._config.glow_walls));
     if (Object.keys(this._config.glow_overrides||{}).length) yamlLines.push('glow_overrides: '+JSON.stringify(this._config.glow_overrides));
     if (this._config.glow?.enabled) yamlLines.push('glow: '+JSON.stringify(this._config.glow));
@@ -11390,6 +11474,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Enable Glow</div><div class="sublabel">Show shaped glow effects behind entities</div></div>
               <ha-switch id="cfgGlowEnabled"></ha-switch>
             </div>
+            <div class="option-row"><div><div class="label">Dynamic doors</div><div class="sublabel">Update door drawing and light shadows from bound contacts or covers</div></div><ha-switch id="cfgDynamicDoors"></ha-switch></div>
             <div id="glowSettingsGroup" style="display:flex;flex-direction:column;gap:12px;">
               <div class="two-col">
                 <div class="input-row">
@@ -11705,6 +11790,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgRoomTap: c.tap_room_to_select === true,
       cfgThemeGlass: !!(c.theme && c.theme.glass),
       cfgGlowEnabled: !!(g.enabled),
+      cfgDynamicDoors: c.dynamic_doors===true,
       cfgGlowScaleBrightness: g.scale_with_brightness !== false,
     };
     const setChecked = () => {
@@ -12132,6 +12218,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgLightTap', 'light_single_tap');
     this._bindSwitch('cfgCanvasTouchScroll', 'canvas_touch_scroll');
     this._bindSwitch('cfgRoomTap','tap_room_to_select');
+    this._bindSwitch('cfgDynamicDoors','dynamic_doors');
     root.getElementById('cfgSelectionShape')?.addEventListener('change',e=>{
       if(e.target.value==='lasso')this._config.selection_shape='lasso';
       else delete this._config.selection_shape;

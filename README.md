@@ -120,7 +120,7 @@ easy_floorplan:
         - { entity: light.ceiling, x: 300, "y": 250 }
 ```
 
-Both approaches convert to our native percentage coordinates and geometry. The 2D renderer supports room polygons, walls, openings, furniture (all 37 upstream built-in 2D symbols at commit c57123f, and validated custom symbols), text, basic skins, backgrounds, aspect ratio and fixed 90° rotations. Doors and windows are static, and passages and statically open doors are cut out of shadow geometry. Dynamic source animations, detailed 3D models, source actions, unsupported device domains, custom CSS, multi-floor switching and orientation-specific rotation are not reproduced. Each card uses one floor. The linked-plan mode reads saved source changes, not unsaved editor changes. Independent copies do not require the source card afterwards.
+Both approaches convert to our native percentage coordinates and geometry. The 2D renderer supports room polygons, walls, openings, furniture (all 37 upstream built-in 2D symbols at commit c57123f, and validated custom symbols), text, basic skins, backgrounds, aspect ratio and fixed 90° rotations. Passages and statically open doors are cut out of shadow geometry. Enable `dynamic_doors` to update bound doors' drawing and shadow geometry from their current contact/cover state. Windows and skylights remain static. Dynamic source animations, detailed 3D models, source actions, unsupported device domains, custom CSS, multi-floor switching and orientation-specific rotation are not reproduced. Each card uses one floor. The linked-plan mode reads saved source changes, not unsaved editor changes. Independent copies do not require the source card afterwards.
 
 The original selection gestures and light controls remain native. This is not a pixel-identical implementation of the Easy Floorplan renderer.
 
@@ -139,6 +139,49 @@ selection_zones:               # optional custom polygons, in canvas percentages
 ```
 
 The lasso draws a freehand polygon using the existing pointer/touch selection arbitration. Imported room polygons and optional custom zones can be tapped on empty canvas to select their contained entities; tapping an already exclusively selected room clears selection. The smallest containing zone takes precedence when zones overlap. Group exclusions affect spatial selection and select-all, but excluded entities remain individually selectable. All of these are opt-in. Rectangle selection remains unchanged by default.
+
+
+## Floor geometry and shared illumination (experimental)
+
+The visual editor's **Floor geometry → Open visual geometry editor** opens a large, transactional drawing workspace. Draw wall segments, place doors on walls, draw rectangular or polygonal rooms, add furniture and position lights. Select and drag existing objects, edit their properties, or drag wall endpoints and room vertices. Snap, Delete, Undo/Redo, Cancel and Apply are available. Applying the draft updates native percentage coordinates, aspect ratio, geometry and glow walls; it does not change light states.
+
+Linked Easy Floorplan configurations remain read-only on this card: edit the source plan instead.
+
+### Dynamic doors
+
+```yaml
+dynamic_doors: true
+```
+
+Use an opening of type `door` with a bound `binary_sensor.*` or `cover.*` entity. A binary contact's `on` state means open; use `invert: true` for reversed contacts. A cover's `current_position` controls its open fraction. Unknown/unavailable states fail closed. Swinging doors cut the opening from the wall and add the swung leaf as a shadow blocker. Sliding/rolling doors use a simplified proportional gap. Room membership never changes when doors open. Windows and skylights remain static.
+
+### Shared light diffusion
+
+```yaml
+glow_renderer: shared
+glow:
+  enabled: true
+  shape: round
+  width: 160
+  intensity: 0.7
+  scale_with_brightness: true
+```
+
+The shared renderer accumulates the enabled lights' contributions in linear RGB, then tone-maps them into one translucent field. Light paths are clipped by wall geometry, including dynamic doors; visibility masks are cached and re-used across colour/intensity changes. It supports the existing glow shapes and gradient/falloff settings approximately, with a bounded-resolution canvas. This is a visual lighting approximation, not a physical illuminance simulation. The original individual glow renderer remains the default (`glow_renderer: individual`).
+
+### Draggable floating controls
+
+```yaml
+controls_below: false
+floating_controls_draggable: true
+floating_controls_hide_during_selection: true
+```
+
+The floating panel is shown for a selection (or when an explicit always-show/default-entity setting requests it). It is hidden and non-interactive from canvas pointer-down until selection finishes or is cancelled, so a moving marquee/lasso cannot collide with it. Drag its top handle to reposition it; arrow keys move it with keyboard focus, and double-click or Home resets its position. The panel is clamped to the canvas and remembers its location for the current card session. Set `floating_controls_hide_during_selection: false` to restore persistent floating-panel visibility during gestures.
+
+The compact/centered mobile layout, optional power and undo/redo controls from main are retained. Combinations, scenes and shuffling are included in undo history when undo is enabled.
+
+Development regression checks: `node --test tests/*.test.cjs`. Live browser and Home Assistant integration testing is still required.
 
 ## Installation
 

@@ -271,6 +271,7 @@ class SpatialLightColorCard extends HTMLElement {
       // changes made outside the card (automations, other users) as steps.
       undo: config.undo === true,
       undo_external: config.undo_external !== false,
+      mobile_controls_layout: config.mobile_controls_layout === 'centered' ? 'centered' : 'compact',
       // Selecting a group entity on the canvas also shows its on-canvas members as selected
       highlight_group_members: config.highlight_group_members !== false,
       // Draw group entities as a rounded diamond instead of a circle
@@ -3988,13 +3989,15 @@ class SpatialLightColorCard extends HTMLElement {
           gap: 12px;
           left: 16px; right: 16px; width: auto; transform: none;
         }
-        .controls-floating.visible {
+        .controls-floating.visible, .controls-below.mobile-compact.visible {
           display: flex; flex-wrap: wrap; justify-content: center;
           gap: 12px;
         }
         .light { --light-size: ${Math.min(this._config.light_size, 50)}px; }
-        .controls-floating .color-wheel-mini { order: 1; flex-shrink: 0; align-self: start; }
-        .controls-floating .presets-row {
+        .controls-floating .color-wheel-mini,
+        .controls-below.mobile-compact .color-wheel-mini { order: 1; flex-shrink: 0; align-self: start; }
+        .controls-floating .presets-row,
+        .controls-below.mobile-compact .presets-row {
           order: 2; flex: 0 1 auto; align-self: center;
           max-width: calc(100% - 140px); /* 128px wheel + 12px gap */
           justify-content: center;
@@ -4005,72 +4008,81 @@ class SpatialLightColorCard extends HTMLElement {
            effect/mode buttons continue leftwards after the separator. Growth
            is always towards the wheel, so a selection adding effects never
            moves anything already placed, and the rail never moves. */
-        .controls-floating .presets-row {
+        .controls-floating .presets-row,
+        .controls-below.mobile-compact .presets-row {
           position: static; flex: 1 1 auto; flex-direction: row-reverse; flex-wrap: wrap;
           justify-content: flex-start; align-content: start; row-gap: 8px; align-self: start; min-height: 128px;
         }
-        .controls-floating .presets-area { display: contents; }
-        .controls-floating .history-group { order: -2; margin: 0; }
-        .controls-floating .history-separator { display: block; margin: 0 6px 0 2px; }
-        .controls-floating .history-btn { margin: -4px 0; }
-        .controls-floating .power-toggle { order: -1; flex: 0 0 auto; }
+        .controls-floating .presets-area,
+        .controls-below.mobile-compact .presets-area { display: contents; }
+        .controls-floating .history-group,
+        .controls-below.mobile-compact .history-group { order: -2; margin: 0; }
+        .controls-floating .history-separator,
+        .controls-below.mobile-compact .history-separator { display: block; margin: 0 6px 0 2px; }
+        .controls-floating .history-btn,
+        .controls-below.mobile-compact .history-btn { margin: -4px 0; }
+        .controls-floating .power-toggle,
+        .controls-below.mobile-compact .power-toggle { order: -1; flex: 0 0 auto; }
         /* The power separator becomes the line break after row 1. */
-        .controls-floating .presets-row.has-presets .power-separator { display: block; flex-basis: 100%; height: 0; margin: 0; background: none; }
+        .controls-floating .presets-row.has-presets .power-separator,
+        .controls-below.mobile-compact .presets-row.has-presets .power-separator { display: block; flex-basis: 100%; height: 0; margin: 0; background: none; }
         /* Sits in the panel's top padding, right-aligned above the rail. */
-        .controls-floating .history-hint {
+        .controls-floating .history-hint,
+        .controls-below.mobile-compact .history-hint {
           left: auto; right: 4px; bottom: calc(100% - 3px); top: auto; transform: none;
           font-size: 11px; line-height: 14px; padding: 1px 8px; border-radius: 8px; background: var(--surface-elevated);
           border: 1px solid var(--border-subtle); z-index: 2;
         }
-        .controls-floating .slider-group { order: 3; flex: 1 1 100%; min-width: 0; }
+        .controls-floating .slider-group,
+        .controls-below.mobile-compact .slider-group { order: 3; flex: 1 1 100%; min-width: 0; }
         /* Phone: central wheel, full-width sliders, independent preset banks. */
 
-        .controls-below.visible {
+        .controls-below.mobile-centered.visible {
           position: relative;
           display: grid;
-          grid-template-columns: 1fr 128px 1fr;
-          grid-template-rows: 128px auto;
+          grid-template-columns: minmax(0, 1fr) 128px minmax(0, 1fr);
+          grid-template-rows: 128px auto auto;
           gap: 16px 12px;
           padding: 20px;
         }
-        .controls-below .presets-row {
+        .controls-below.mobile-centered .presets-row {
           display: contents;
         }
-        .controls-below .color-wheel-mini {
+        .controls-below.mobile-centered .color-wheel-mini {
           grid-column: 2;
           grid-row: 1;
           order: 0;
         }
-        .controls-below .power-toggle {
+        .controls-below.mobile-centered .power-toggle {
           grid-column: 1;
           grid-row: 1;
           align-self: center;
           justify-self: center;
           order: 0;
         }
-        .controls-below .history-group {
+        .controls-below.mobile-centered .history-group {
           grid-column: 3;
           grid-row: 1;
           align-self: center;
           justify-self: center;
-          flex-direction: column;
+          flex-direction: row;
           order: 0;
           margin: 0;
-          gap: 4px;
+          gap: 0;
         }
-        .controls-below .history-btn {
+        .controls-below.mobile-centered .history-btn {
           margin: 0;
         }
-        .controls-below .history-separator,.controls-below .power-separator {
+        .controls-below.mobile-centered .history-separator,.controls-below.mobile-centered .power-separator {
           display: none!important;
         }
-        .controls-below .slider-group {
+        .controls-below.mobile-centered .slider-group {
           grid-column: 1/-1;
           grid-row: 2;
           min-width: 0;
           order: 0;
         }
-        .controls-below .presets-area {
+        .controls-below.mobile-centered .presets-area {
           display: flex;
           grid-column: 1/-1;
           grid-row: 3;
@@ -4079,36 +4091,24 @@ class SpatialLightColorCard extends HTMLElement {
           flex-wrap: wrap;
           margin: 0;
         }
-        .controls-below .presets-row:not(.has-presets) .presets-area {
+        .controls-below.mobile-centered .presets-row:not(.has-presets) .presets-area {
           display: none;
         }
-        .controls-below .color-preset,.controls-below .temp-preset,.controls-below .effect-preset {
+        .controls-below.mobile-centered .color-preset,.controls-below.mobile-centered .temp-preset,.controls-below.mobile-centered .effect-preset {
           width: 40px;
           height: 40px;
         }
-        .controls-below .color-preset::after,.controls-below .temp-preset::after,.controls-below .effect-preset::after {
+        .controls-below.mobile-centered .color-preset::after,.controls-below.mobile-centered .temp-preset::after,.controls-below.mobile-centered .effect-preset::after {
           inset: 2px;
           border-color: var(--border-medium);
         }
-        /* Without history, center the wheel and power together as a 184px pair. */
-        .controls-below:not(.has-history) .color-wheel-mini {
-          grid-column: 1/-1;
-          justify-self: center;
-          position: relative;
-          left: -28px;
-        }
-        .controls-below:not(.has-history) .power-toggle {
-          grid-column: 1/-1;
-          justify-self: center;
-          position: relative;
-          left: 74px;
-        }
+        /* Keep the wheel centered whether the optional action buttons are enabled or not. */
         /* The hint overlays the wheel rail; it never participates in layout. */
-        .controls-below .history-hint {
+        .controls-below.mobile-centered .history-hint {
           display: block;
           right: 0;
           left: auto;
-          top: -36px;
+          top: -26px;
           bottom: auto;
           transform: none;
           font-size: 11px;
@@ -4119,39 +4119,39 @@ class SpatialLightColorCard extends HTMLElement {
           background: var(--surface-elevated);
           z-index: 2;
         }
-        .controls-below .presets-area {
+        .controls-below.mobile-centered .presets-area {
           flex-direction: column;
           align-items: stretch;
           gap: 8px;
         }
-        .controls-below .preset-bank {
+        .controls-below.mobile-centered .preset-bank {
           display: flex;
           flex-wrap: wrap;
           gap: 4px;
           justify-content: center;
         }
-        .controls-below .preset-bank-live {
+        .controls-below.mobile-centered .preset-bank-live {
           justify-content: flex-start;
           border-top: 1px solid var(--border-medium);
           padding-top: 8px;
         }
-        .controls-below .presets-area .preset-separator {
+        .controls-below.mobile-centered .presets-area .preset-separator {
           display: none!important;
         }
-        .controls-below .preset-bank-effects {
+        .controls-below.mobile-centered .preset-bank-effects {
           padding-top: 4px;
         }
-        .controls-below .color-preset.active::after,.controls-below .temp-preset.active::after {
+        .controls-below.mobile-centered .color-preset.active::after,.controls-below.mobile-centered .temp-preset.active::after {
           box-shadow: 0 0 0 2px var(--text-secondary);
         }
-        .controls-below .color-preset:hover::after,.controls-below .temp-preset:hover::after {
+        .controls-below.mobile-centered .color-preset:hover::after,.controls-below.mobile-centered .temp-preset:hover::after {
           border-color: var(--text-secondary);
           box-shadow: var(--shadow-sm);
         }
-        .controls-below .power-toggle.on {
+        .controls-below.mobile-centered .power-toggle.on {
           color: var(--text-on-accent,var(--text-primary));
         }
-        .controls-below .slider {
+        .controls-below.mobile-centered .slider {
           min-width: 0;
         }
 
@@ -4159,10 +4159,52 @@ class SpatialLightColorCard extends HTMLElement {
 
       /* Eight saved colors form a balanced 4 × 2 grid on the narrowest phones. */
       @media (max-width: 379px) {
-        .controls-below .preset-bank-saved:has(> :nth-child(8)) {
+        .controls-below.mobile-centered .preset-bank-saved:has(> :nth-child(8)) {
           display: grid;
           grid-template-columns: repeat(4, 40px);
           justify-content: center;
+        }
+      }
+
+
+      /* The centered rail needs 88px on each side of the wheel. On narrow
+         cards, put actions in their own row instead of stacking undo/redo
+         vertically or shrinking their 44px touch targets. Container width,
+         rather than screen width, also covers cards in a narrow dashboard column. */
+      @media (max-width: 768px) {
+        .canvas-wrapper { container-type: inline-size; container-name: spatial-controls; }
+        @container spatial-controls (max-width: 367px) {
+          .controls-below.mobile-centered.visible {
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            grid-template-rows: 128px auto auto auto;
+            gap: 12px;
+          }
+          .controls-below.mobile-centered .color-wheel-mini {
+            grid-column: 1/-1; grid-row: 1; justify-self: center;
+          }
+          .controls-below.mobile-centered .power-toggle { grid-column: 1; grid-row: 2; justify-self: end; }
+          .controls-below.mobile-centered .history-group { grid-column: 2; grid-row: 2; justify-self: start; }
+          .controls-below.mobile-centered:not(.has-history) .power-toggle,
+          .controls-below.mobile-centered:not(.has-power) .history-group {
+            grid-column: 1/-1; justify-self: center;
+          }
+          .controls-below.mobile-centered .slider-group { grid-row: 3; }
+          .controls-below.mobile-centered .presets-area { grid-row: 4; }
+          .controls-below.mobile-centered:not(.has-history):not(.has-power).visible {
+            grid-template-rows: 128px auto auto;
+          }
+          .controls-below.mobile-centered:not(.has-history):not(.has-power) .slider-group { grid-row: 2; }
+          .controls-below.mobile-centered:not(.has-history):not(.has-power) .presets-area { grid-row: 3; }
+        }
+        @container spatial-controls (max-width: 335px) {
+          .controls-below.mobile-compact.visible { padding: 12px; gap: 8px; }
+          .controls-below.mobile-compact .presets-row { max-width: calc(100% - 136px); gap: 4px; }
+          .controls-below.mobile-compact .history-separator { display: none; }
+        }
+        @container spatial-controls (max-width: 295px) {
+          .controls-below.mobile-compact .presets-row {
+            flex-basis: 100%; max-width: 100%; min-height: 0; justify-content: center;
+          }
         }
       }
 
@@ -4551,9 +4593,10 @@ class SpatialLightColorCard extends HTMLElement {
       ? Math.min(100, Math.max(0, ((clampedTemp - tempRange.min) / (tempRange.max - tempRange.min)) * 100))
       : 0;
     const brightnessColor = Array.isArray(avgState.color) ? `rgb(${avgState.color.join(',')})` : 'var(--accent-primary)';
-    const presetsHtml = this._renderPresetsContent(true);
+    const centered = this._config.mobile_controls_layout === 'centered';
+    const presetsHtml = this._renderPresetsContent(centered);
     return `
-      <div class="controls-below ${(this._config.always_show_controls || this._selectedLights.size > 0 || this._config.default_entity) ? 'visible' : ''}${this._config.undo ? ' has-history' : ''}" id="controlsBelow" role="region" aria-label="Light controls">
+      <div class="controls-below ${(this._config.always_show_controls || this._selectedLights.size > 0 || this._config.default_entity) ? 'visible' : ''}${this._config.undo ? ' has-history' : ''}${this._config.show_power_button ? ' has-power' : ''}${centered ? ' mobile-centered' : ' mobile-compact'}" id="controlsBelow" role="region" aria-label="Light controls">
         <canvas id="colorWheelMini" class="color-wheel-mini" width="256" height="256" role="img" aria-label="Color picker"></canvas>
         <div class="slider-group">
           <div class="slider-row">
@@ -6289,7 +6332,7 @@ class SpatialLightColorCard extends HTMLElement {
       this._lastPresetsHtml = combinedHtml;
       const presetsAreas = this.shadowRoot.querySelectorAll('.presets-area');
       presetsAreas.forEach(area => {
-        area.innerHTML = area.closest('.controls-below') ? this._renderPresetsContent(true) : combinedHtml;
+        area.innerHTML = area.closest('.controls-below.mobile-centered') ? this._renderPresetsContent(true) : combinedHtml;
         const row = area.closest('.presets-row');
         if (row) row.classList.toggle('has-presets', !!combinedHtml);
       });
@@ -8374,6 +8417,7 @@ class SpatialLightColorCard extends HTMLElement {
     yamlLines.push(`switch_single_tap: ${!!this._config.switch_single_tap}`);
     if (this._config.undo) yamlLines.push('undo: true');
     if (this._config.undo && this._config.undo_external === false) yamlLines.push('undo_external: false');
+    if (this._config.mobile_controls_layout === 'centered') yamlLines.push('mobile_controls_layout: centered');
     if (this._config.highlight_group_members === false) yamlLines.push('highlight_group_members: false');
     if (this._config.group_diamond === false) yamlLines.push('group_diamond: false');
     if (this._config.light_single_tap) yamlLines.push('light_single_tap: true');
@@ -10289,6 +10333,14 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Controls Below Canvas</div><div class="sublabel">Place controls below instead of floating overlay</div></div>
               <ha-switch id="cfgControlsBelow"></ha-switch>
             </div>
+            <div class="input-row">
+              <label for="cfgMobileControlsLayout">Mobile controls layout</label>
+              <select id="cfgMobileControlsLayout">
+                <option value="compact">Compact — wheel beside presets (default)</option>
+                <option value="centered">Centered — wheel above preset banks</option>
+              </select>
+              <div class="sublabel">Applies to below-plan controls on phones. Undo and redo stay side by side in either layout.</div>
+            </div>
           </div>
         </div>
 
@@ -10467,6 +10519,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     setVal('cfgTitle', c.title || '');
     setVal('cfgCanvasHeight', c.canvas_height || 450);
     setVal('cfgAspectRatio', c.aspect_ratio || '');
+    setVal('cfgMobileControlsLayout', c.mobile_controls_layout === 'centered' ? 'centered' : 'compact');
     setVal('cfgGridSize', c.grid_size || 25);
     setVal('cfgLabelMode', c.label_mode === 'friendly_name' ? 'full' : (c.label_mode || 'smart'));
 
@@ -10958,6 +11011,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgAlwaysControls', 'always_show_controls');
     this._bindSwitch('cfgShowPowerButton', 'show_power_button');
     this._bindSwitch('cfgControlsBelow', 'controls_below');
+    const mobileLayout = root.getElementById('cfgMobileControlsLayout');
+    if (mobileLayout) mobileLayout.addEventListener('change', () => {
+      if (mobileLayout.value === 'centered') this._config.mobile_controls_layout = 'centered';
+      else delete this._config.mobile_controls_layout;
+      this._fireConfigChanged();
+    });
     this._bindSwitch('cfgSwitchTap', 'switch_single_tap');
     this._bindSwitch('cfgUndo', 'undo');
     this._bindSwitch('cfgUndoExternal', 'undo_external');

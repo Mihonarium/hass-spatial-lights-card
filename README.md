@@ -1036,3 +1036,8 @@ This card made turning dozens of lights to nice colors in arbitrary ways much ea
 - [ ] Possibly remove the global wall occlusion and do local walls for specific lights instead
 - [ ] A mode to avoid accidental clicks on all lights? (e.g., requiring confirmation or long tap to open the wheel to set anything)
 
+
+
+### Browser regression tests (development)
+
+Run `node --test tests/*.test.cjs` for isolated logic tests. For real Chromium interaction tests, install the optional Playwright dependency (`npm install --no-save --no-package-lock playwright@1.56.1`), install Chromium (`npx playwright install chromium`, or set `CHROMIUM_PATH` to an installed Chromium binary), then run `node --test tests/browser-regression.cjs`. These tests use a mock Home Assistant state/service API, not actual HA or physical fixtures. They cover touchscreen multi-selection and scene capture, transactional guided placement and modal undo/redo, and responsive floating controls on a 50-light plan.

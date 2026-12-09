@@ -1,0 +1,157 @@
+// Real Chromium interaction regressions; run with node --test tests/browser-regression.cjs
+// Install the optional browser-test dependency: npm install --no-save --no-package-lock playwright@1.56.1
+const {test,before,after}=require('node:test');
+const assert=require('node:assert/strict');
+const {resolve}=require('node:path');
+const {chromium}=require('playwright');
+let browser;
+before(async()=>{browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});});
+after(async()=>{await browser?.close();});
+
+async function fixture(t,options={}){
+  const context=await browser.newContext({viewport:{width:900,height:850},...options});
+  t.after(()=>context.close());
+  const page=await context.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;font:16px Arial}ha-card,spatial-light-color-card,spatial-light-color-card-editor{display:block}</style><main></main>');
+  await page.evaluate(()=>{
+    for(const name of ['ha-card','ha-icon','ha-entity-picker','ha-picture-upload','ha-switch']){
+      if(!customElements.get(name))customElements.define(name,class extends HTMLElement{});
+    }
+    window.calls=[];
+    window.apiCalls=[];
+    window.moreInfo=[];
+    window.configEvents=[];
+    window.makeHass=(ids=['light.a','light.b','light.c'])=>{
+      const states=Object.fromEntries(ids.map((id,i)=>[id,{
+        entity_id:id,state:i===2?'off':'on',attributes:{friendly_name:id,brightness:i===0?64:128,color_mode:'rgb',rgb_color:[255,180,100],supported_color_modes:['rgb'],supported_features:8}
+      }]));
+      return {states,entities:{},devices:{},areas:{},user:{is_admin:true},themes:{},
+        localize:()=>'',callWS:async()=>[],callService:async(...args)=>window.calls.push(args),
+        callApi:async(...args)=>window.apiCalls.push(args)};
+    };
+    window.addEventListener('hass-more-info',e=>window.moreInfo.push(e.detail.entityId));
+    window.addEventListener('config-changed',e=>window.configEvents.push(e.detail.config));
+  });
+  await page.addScriptTag({path:resolve(__dirname,'../hass-spatial-lights-card.js')});
+  return {page,errors};
+}
+
+async function mountCard(page,config={}){
+  await page.evaluate(config=>{
+    const ids=config.entities||['light.a','light.b','light.c'];
+    const card=document.createElement('spatial-light-color-card');
+    card.setConfig({entities:ids,positions:{'light.a':{x:20,y:30},'light.b':{x:50,y:30},'light.c':{x:80,y:30}},canvas_height:440,light_size:42,controls_below:true,show_multi_select:true,show_save_scene:true,relative_brightness:true,light_single_tap:false,...config});
+    document.querySelector('main').append(card);
+    card.hass=window.makeHass(ids);
+    window.card=card;
+  },config);
+  await page.locator('spatial-light-color-card #canvas').waitFor();
+}
+const selection=page=>page.evaluate(()=>[...window.card._selectedLights].sort());
+async function selected(page,ids){
+  await page.waitForFunction(ids=>JSON.stringify([...window.card._selectedLights].sort())===JSON.stringify(ids),ids);
+  assert.deepEqual(await selection(page),ids);
+}
+const light=(page,id)=>page.locator('spatial-light-color-card .light[data-entity="'+id+'"]');
+
+test('touch multi-select toggles membership with single taps, keeps long-press more-info and saves only selected lights',async t=>{
+  const {page,errors}=await fixture(t,{viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await mountCard(page);
+  await page.locator('#multiSelectToggle').tap();
+  await light(page,'light.a').tap();await selected(page,['light.a']);
+  await light(page,'light.b').tap();await selected(page,['light.a','light.b']);
+  assert.equal(await page.locator('#brightnessSlider').inputValue(),'128');
+  assert.match(await page.locator('.relative-brightness-note').innerText(),/brightest/i);
+  await light(page,'light.a').tap();await selected(page,['light.b']);
+  // Selecting again must not interpret the tap pair as a power toggle.
+  await light(page,'light.a').tap();await selected(page,['light.a','light.b']);
+  assert.equal(await page.evaluate(()=>window.calls.length),0);
+  const box=await light(page,'light.b').boundingBox();
+  const cdp=await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:box.x+box.width/2,y:box.y+box.height/2}]});
+  await page.waitForFunction(()=>window.moreInfo.includes('light.b'));
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await selected(page,['light.a','light.b']);
+  // The mock has no real HA more-info overlay; send its close event.
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('hass-more-info',{detail:{entityId:null}})));
+  page.once('dialog',d=>d.accept('Evening'));
+  await page.locator('[data-save-light-scene]').tap();
+  await page.waitForFunction(()=>window.apiCalls.length===1);
+  const [method,path,data]=await page.evaluate(()=>window.apiCalls[0]);
+  assert.equal(method,'POST');assert.match(path,/^config\/scene\/config\/[a-z0-9]+$/);
+  assert.equal(data.name,'Evening');
+  assert.deepEqual(Object.keys(data.entities).sort(),['light.a','light.b']);
+  assert.deepEqual(errors,[]);
+});
+
+test('geometry editor supports guided placement, native flash, modal keyboard undo/redo, zoom and apply',async t=>{
+  const {page,errors}=await fixture(t);
+  await page.evaluate(()=>{
+    const editor=document.createElement('spatial-light-color-card-editor');
+    editor._haElementsLoaded=true;
+    editor.setConfig({entities:['light.a','light.b'],positions:{},aspect_ratio:'2:1'});
+    editor.hass=window.makeHass();
+    document.querySelector('main').append(editor);
+    // Simulate an existing outer editor history entry so the modal must
+    // explicitly bypass the outer capture-phase keyboard listener.
+    editor._positionHistory=[{}];
+    window.outerUndo=0;editor._undoPositions=()=>window.outerUndo++;
+    window.editor=editor;
+    editor._openGeometryEditor('place');
+  });
+  const modal=page.locator('.geometry-editor-dialog');
+  await modal.waitFor();
+  const progress=modal.locator('#gePlacementProgress');
+  assert.equal(await progress.innerText(),'0 / 2 placed');
+  assert.equal(await modal.locator('#gePlacementSelect').inputValue(),'light.a');
+  await modal.locator('#geIdentify').click();
+  assert.deepEqual(await page.evaluate(()=>window.calls),[['light','turn_on',{entity_id:'light.a',flash:'short'}]]);
+  const svg=modal.locator('.geometry-hit');
+  let box=await svg.boundingBox();
+  await page.mouse.click(box.x+box.width*.25,box.y+box.height*.25);
+  assert.equal(await progress.innerText(),'1 / 2 placed');
+  assert.equal(await modal.locator('#gePlacementSelect').inputValue(),'light.b');
+  await modal.locator('[data-ge-action="undo"]').focus();
+  await page.keyboard.press('Control+z');
+  assert.equal(await progress.innerText(),'0 / 2 placed');
+  assert.equal(await page.evaluate(()=>window.outerUndo),0);
+  await page.keyboard.press('Control+Shift+Z');
+  assert.equal(await progress.innerText(),'1 / 2 placed');
+  await modal.locator('[data-ge-action="zoom-in"]').click();
+  assert.match(await modal.locator('[data-ge-action="fit"]').innerText(),/125%/);
+  await modal.locator('[data-ge-action="fit"]').click();
+  assert.equal(await modal.locator('[data-ge-action="fit"]').innerText(),'Fit');
+  box=await svg.boundingBox();
+  await page.mouse.click(box.x+box.width*.75,box.y+box.height*.7);
+  assert.equal(await progress.innerText(),'2 / 2 placed');
+  await modal.locator('[data-ge-action="apply"]').click();
+  await modal.waitFor({state:'detached'});
+  const config=await page.evaluate(()=>window.configEvents.at(-1));
+  assert.deepEqual(config.entities,['light.a','light.b']);
+  assert.ok(Math.abs(config.positions['light.a'].x-25)<2);
+  assert.ok(Math.abs(config.positions['light.b'].x-75)<2);
+  assert.ok(!JSON.stringify(config).includes('placementPending'));
+  assert.deepEqual(errors,[]);
+});
+
+test('large plan keeps floating controls bounded when viewport shrinks',async t=>{
+  const {page,errors}=await fixture(t);
+  const ids=Array.from({length:50},(_,i)=>'light.fixture_'+i);
+  const positions=Object.fromEntries(ids.map((id,i)=>[id,{x:8+(i%10)*9.3,y:20+Math.floor(i/10)*16}]));
+  await mountCard(page,{entities:ids,positions,controls_below:false,floating_controls_auto_place:true,light_size:28});
+  assert.equal(await page.locator('spatial-light-color-card .light').count(),50);
+  await light(page,ids[0]).click();await selected(page,[ids[0]]);
+  const panel=page.locator('#controlsFloating');
+  await panel.waitFor();
+  const bounded=()=>page.waitForFunction(()=>{
+    const r=window.card.shadowRoot.querySelector('#controlsFloating').getBoundingClientRect();
+    const c=window.card.shadowRoot.querySelector('#canvas').getBoundingClientRect();
+    return r.width>0&&r.left>=c.left-2&&r.top>=c.top-2&&r.right<=c.right+2&&r.bottom<=c.bottom+2;
+  });
+  await bounded();
+  await page.setViewportSize({width:480,height:850});
+  await bounded();
+  assert.deepEqual(await selection(page),[ids[0]]);
+  assert.deepEqual(errors,[]);
+});

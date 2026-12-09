@@ -188,6 +188,8 @@ Development regression checks: `node --test tests/*.test.cjs`. Live browser and 
 
 The visual editor now offers **Layout setup wizard**: link an existing Easy Floorplan card, choose a floor-plan image, draw a plan, arrange selected lights automatically by Home Assistant area, or start with a freeform canvas. The wizard can replace an existing layout only after confirmation. New setups enable hold-to-lasso, live colours, scene discovery/saving, auto room detection and optional floating-panel placement. The multi-select button is separately optional.
 
+**Guided light placement:** Image setup opens the geometry editor in Place lights mode. Choose a fixture from the dropdown (unplaced lights are marked with ○), optionally request a short native flash, then tap its physical location. The next unplaced light is selected automatically; Next skips a fixture without marking it placed. Use the same tool later to reposition existing lights. The flash action is offered only for available individual lights advertising Home Assistant's FLASH feature; it requests the current on/off state, but exact behavior depends on the integration. The card does not simulate flashes by changing and later restoring brightness. Undo/redo includes placement progress; applying with unplaced fixtures asks for confirmation and retains their approximate grid positions. Draw setup starts with the Wall tool. All placement coordinates are saved as ordinary positions, without editor-only queue metadata.
+
 ```yaml
 selection_shape: hold_lasso
 show_multi_select: true           # optional tap-to-add/remove button

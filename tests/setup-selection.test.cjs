@@ -100,3 +100,32 @@ test('scanline shadow spans match the reference ray intersection predicate',()=>
     }
   }
 });
+
+test('placement assistant keeps only unplaced lights in the queue and serializes ordinary positions',()=>{
+  const base={entities:['light.a','light.b','light.c','switch.d'],positions:{'light.a':{x:0,y:20},'light.c':{x:null,y:10}},aspect_ratio:'2:1'};
+  const d=Card.geometryEditorDraft(base);
+  assert.deepEqual(Card.geometryPlacementQueue(d),['light.b','light.c']);
+  const before=JSON.parse(JSON.stringify(d));
+  assert.equal(Card.placeGeometryLight(d,'light.b',{x:400,y:200}),true);
+  assert.deepEqual(Card.geometryPlacementQueue(d),['light.c']);
+  assert.equal(Card.placeGeometryLight(d,'light.c',{x:Infinity,y:4}),false);
+  assert.equal(Card.placeGeometryLight(d,'switch.d',{x:20,y:4}),false);
+  assert.deepEqual(Card.geometryPlacementQueue(before),['light.b','light.c']);
+  const c=Card.geometryEditorConfig(d,base);
+  assert.deepEqual(c.positions['light.b'],{x:40,y:40});
+  assert.ok(!JSON.stringify(c).includes('placementPending'));
+});
+test('native identify requests a short flash only for an available individual supporting FLASH, retaining the requested power state',async()=>{
+  const calls=[],h={states:{
+    'light.on':{state:'on',attributes:{supported_features:8}},
+    'light.off':{state:'off',attributes:{supported_features:40}},
+    'light.no':{state:'on',attributes:{supported_features:32}},
+    'light.group':{state:'on',attributes:{supported_features:8,entity_id:['light.on']}},
+    'light.hidden_group':{state:'on',attributes:{supported_features:8}},
+    'light.unavailable':{state:'unavailable',attributes:{supported_features:8}}
+  },entities:{'light.hidden_group':{platform:'group'}},callService:async(...a)=>calls.push(a)};
+  assert.equal(await Card.identifyGeometryLight(h,'light.on'),true);
+  assert.equal(await Card.identifyGeometryLight(h,'light.off'),true);
+  for(const id of ['light.no','light.group','light.hidden_group','light.unavailable','light.missing'])assert.equal(await Card.identifyGeometryLight(h,id),false);
+  assert.deepEqual(calls,[['light','turn_on',{entity_id:'light.on',flash:'short'}],['light','turn_off',{entity_id:'light.off',flash:'short'}]]);
+});

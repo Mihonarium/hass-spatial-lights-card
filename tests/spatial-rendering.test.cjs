@@ -80,3 +80,29 @@ test('group preset, shuffle and matching scenes capture history and route writes
   card._getShuffleSlots=()=>[];card._refreshGroupPresets=()=>{};
   assert.equal(await card._shuffleSelectedColors(),true);assert.equal(captured[2][0],'shuffle');assert.equal(calls.length,5);
 });
+
+
+test('hold-lasso is temporary, does not clear on hold, and cannot steal an ongoing drag or scroll',()=>{
+  const c=Object.create(Card.prototype);
+  c._config={selection_shape:'hold_lasso'};c._lockPositions=true;
+  c._selectedLights=new Set(['light.a']);
+  c._selectionStart={x:10,y:20};c._selectionPointerId=7;
+  c._makeSelectionOverlay=()=>({querySelector:()=>null});
+  c.updateLights=()=>{};
+  let applied=0;c._selectLightsWhere=()=>applied++;
+  assert.equal(c._activateSelectionHold(8),false);
+  assert.equal(c._activateSelectionHold(7),true);
+  assert.equal(c._holdLassoArmed,true);
+  assert.equal(c._selectedLights.has('light.a'),true);
+  c._applyMarqueeSelection(null);assert.equal(applied,0);
+  c._recordLassoPoint(35,20);c._applyMarqueeSelection(null);assert.equal(applied,0);
+  c._recordLassoPoint(35,40);c._applyMarqueeSelection(null);assert.equal(applied,1);
+  assert.equal(c._activateSelectionHold(7),false);
+  c._selectionBox=null;c._selectionTouchClaim='scroll';
+  assert.equal(c._activateSelectionHold(7),false);
+  c._selectionTouchClaim=null;c._config.selection_shape='rectangle';
+  c._lassoPoints=null;c._holdLassoArmed=false;
+  assert.equal(c._activateSelectionHold(7),true);
+  assert.equal(c._holdLassoArmed,false);
+  assert.equal(c._selectedLights.size,0);
+});

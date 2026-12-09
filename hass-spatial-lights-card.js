@@ -822,6 +822,8 @@ class SpatialLightColorCard extends HTMLElement {
       always_show_controls: config.always_show_controls || false,
       default_entity: config.default_entity || null,
       controls_below: config.controls_below !== false,
+      floating_controls_draggable: config.floating_controls_draggable === true,
+      floating_controls_hide_during_selection: config.floating_controls_hide_during_selection !== false,
       show_entity_icons: config.show_entity_icons !== false,
       // On/off toggle for the controlled lights, left of the sliders
       show_power_button: config.show_power_button !== false,
@@ -3724,6 +3726,7 @@ class SpatialLightColorCard extends HTMLElement {
     }
 
     this._attachEventListeners();
+    this._attachFloatingControls();
     if(this._floorplanSource){
       this.shadowRoot.getElementById('floorplanSourceStatus')?.querySelector('button')?.addEventListener('click',()=>this._reloadFloorplanSource());
       this._updateFloorplanSourceStatus();
@@ -4314,6 +4317,12 @@ class SpatialLightColorCard extends HTMLElement {
         z-index: 50;
       }
       .controls-floating.visible { opacity: 1; pointer-events: auto; }
+      .controls-floating.selection-in-progress { visibility:hidden; opacity:0; pointer-events:none; transition:none; }
+      .controls-floating.draggable { padding-top:26px; max-width:100%; max-height:100%; overflow:auto; }
+      .controls-floating.draggable.floating-moved { right:auto; bottom:auto; transform:none; }
+      .floating-drag-handle { position:absolute; top:0; left:50%; transform:translateX(-50%); width:64px; height:24px; display:flex; align-items:center; justify-content:center; color:var(--text-secondary); background:transparent; border:0; cursor:grab; touch-action:none; padding:0; }
+      .floating-drag-handle:active { cursor:grabbing; }
+      .floating-drag-handle:focus-visible { outline:2px solid var(--accent-primary); border-radius:6px; }
 
       .controls-below {
         padding: 20px; border-top: 1px solid var(--border-subtle); background: var(--controls-below-bg, var(--surface-secondary));
@@ -5174,6 +5183,103 @@ class SpatialLightColorCard extends HTMLElement {
     return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+
+  static clampFloatingPosition(x,y,cw,ch,pw,ph) {
+    return {x:Math.max(0,Math.min(Math.max(0,cw-pw),x)),y:Math.max(0,Math.min(Math.max(0,ch-ph),y))};
+  }
+
+  _syncFloatingControls() {
+    const panel=this._els?.controlsFloating;
+    if(!panel)return;
+    const wanted=!!(this._config.always_show_controls||this._selectedLights.size||this._config.default_entity);
+    const selecting=this._config.floating_controls_hide_during_selection&&this._floatingSelectionPointer!=null;
+    panel.classList.toggle('selection-in-progress',!!selecting);
+    panel.classList.toggle('visible',wanted&&!selecting);
+    panel.inert=!wanted||!!selecting;
+    if(wanted&&!selecting)this._positionFloatingControls();
+  }
+
+  _positionFloatingControls() {
+    const panel=this._els?.controlsFloating,canvas=this._els?.canvas,anchor=this._floatingControlAnchor;
+    if(!panel||!canvas||!anchor||!this._config.floating_controls_draggable||this._floatingControlDrag||
+      this._activeSliderGesture||this._colorWheelGesture)return;
+    const cw=canvas.clientWidth,ch=canvas.clientHeight;
+    if(!cw||!ch)return;
+    panel.classList.add('floating-moved');
+    panel.style.width=Math.max(1,Math.min(anchor.width,cw))+'px';
+    const pw=panel.offsetWidth,ph=panel.offsetHeight;
+    const p=SpatialLightColorCard.clampFloatingPosition(anchor.x*cw,anchor.y*ch,cw,ch,pw,ph);
+    panel.style.left=p.x+'px';panel.style.top=p.y+'px';
+  }
+
+  _moveFloatingControls(x,y) {
+    const panel=this._els.controlsFloating,canvas=this._els.canvas;
+    const cw=canvas.clientWidth,ch=canvas.clientHeight;
+    if(!cw||!ch)return;
+    if(!panel.classList.contains('floating-moved')){
+      const width=panel.offsetWidth;
+      panel.classList.add('floating-moved');panel.style.width=Math.max(1,Math.min(width,cw))+'px';
+    }
+    const p=SpatialLightColorCard.clampFloatingPosition(x,y,cw,ch,panel.offsetWidth,panel.offsetHeight);
+    panel.style.left=p.x+'px';panel.style.top=p.y+'px';
+    this._floatingControlAnchor={x:p.x/cw,y:p.y/ch,width:panel.offsetWidth};
+  }
+
+  _resetFloatingControls() {
+    this._floatingControlAnchor=null;
+    const panel=this._els?.controlsFloating;
+    if(!panel)return;
+    panel.classList.remove('floating-moved');
+    for(const k of ['left','top','width'])panel.style.removeProperty(k);
+  }
+
+  _attachFloatingControls() {
+    const panel=this._els?.controlsFloating,canvas=this._els?.canvas;
+    const handle=panel?.querySelector('.floating-drag-handle');
+    this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
+    if(!handle||!canvas)return;
+    const origin=()=>{
+      const p=panel.getBoundingClientRect(),c=canvas.getBoundingClientRect();
+      return {x:p.left-c.left,y:p.top-c.top};
+    };
+    handle.addEventListener('pointerdown',e=>{
+      if(e.button!==0||this._floatingControlDrag)return;
+      e.stopPropagation();e.preventDefault();
+      const p=origin();
+      this._floatingControlDrag={id:e.pointerId,x:e.clientX,y:e.clientY,left:p.x,top:p.y};
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener('pointermove',e=>{
+      const drag=this._floatingControlDrag;
+      if(!drag||drag.id!==e.pointerId)return;
+      e.stopPropagation();e.preventDefault();
+      const r=canvas.getBoundingClientRect();
+      const sx=canvas.clientWidth/Math.max(1,r.width),sy=canvas.clientHeight/Math.max(1,r.height);
+      this._moveFloatingControls(drag.left+(e.clientX-drag.x)*sx,drag.top+(e.clientY-drag.y)*sy);
+    });
+    const end=e=>{
+      if(this._floatingControlDrag?.id!==e.pointerId)return;
+      e.stopPropagation();this._floatingControlDrag=null;
+      try{handle.releasePointerCapture(e.pointerId)}catch(_){}
+      this._positionFloatingControls();
+    };
+    for(const event of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(event,end);
+    handle.addEventListener('dblclick',e=>{e.stopPropagation();this._resetFloatingControls();});
+    handle.addEventListener('keydown',e=>{
+      if(e.key==='Home'){e.preventDefault();e.stopPropagation();this._resetFloatingControls();return;}
+      const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+      if(!delta)return;
+      e.preventDefault();e.stopPropagation();
+      const p=origin(),step=e.shiftKey?40:10;
+      this._moveFloatingControls(p.x+delta[0]*step,p.y+delta[1]*step);
+    });
+    if(typeof ResizeObserver!=='undefined'){
+      this._floatingControlObserver=new ResizeObserver(()=>this._positionFloatingControls());
+      this._floatingControlObserver.observe(canvas);this._floatingControlObserver.observe(panel);
+    }
+    this._positionFloatingControls();
+  }
+
   _renderControlsFloating(visible, controlContext) {
     const { avgState, tempRange } = controlContext;
     const clampedTemp = this._clampTemperature(avgState.temperature, tempRange);
@@ -5184,7 +5290,8 @@ class SpatialLightColorCard extends HTMLElement {
     const brightnessColor = Array.isArray(avgState.color) ? `rgb(${avgState.color.join(',')})` : 'var(--accent-primary)';
     const presetsHtml = this._renderPresetsContent();
     return `
-      <div class="controls-floating ${visible ? 'visible' : ''}${this._config.undo ? ' has-history' : ''}" id="controlsFloating" role="region" aria-label="Light controls">
+      <div class="controls-floating ${visible ? 'visible' : ''}${this._config.undo ? ' has-history' : ''}${this._config.floating_controls_draggable?' draggable':''}" id="controlsFloating" role="region" aria-label="Light controls">
+        ${this._config.floating_controls_draggable?'<button type="button" class="floating-drag-handle" title="Drag to move; double-click or Home to reset" aria-label="Move light controls with arrow keys; Home resets"><svg width="24" height="8" viewBox="0 0 24 8" aria-hidden="true"><path d="M4 2H20M4 6H20" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>':''}
         <canvas id="colorWheelMini" class="color-wheel-mini" width="256" height="256" role="img" aria-label="Color picker"></canvas>
         <div class="slider-group">
           <div class="slider-row">
@@ -5555,6 +5662,8 @@ class SpatialLightColorCard extends HTMLElement {
     this._watchFloorplanSource();
   }
   disconnectedCallback() {
+    this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
+    this._floatingSelectionPointer=null;this._floatingControlDrag=null;
     if(this._sharedFieldRaf!=null){cancelAnimationFrame(this._sharedFieldRaf);this._sharedFieldRaf=null;}
     this._sharedFieldMasks?.clear();
     this._stopFloorplanSourceWatch();
@@ -6150,6 +6259,11 @@ class SpatialLightColorCard extends HTMLElement {
     // timers — `_handleCanvasContextMenu` handles right-click separately.
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if(this._floorplanSource&&(this._editPositionsMode||!this._lockPositions))return;
+    if(e.target.closest?.('.controls-floating'))return;
+    if(this._els.controlsFloating&&this._config.floating_controls_hide_during_selection&&
+      this._floatingSelectionPointer==null&&(e.target.id==='canvas'||e.target.classList.contains('grid')||e.target.closest?.('.light'))){
+      this._floatingSelectionPointer=e.pointerId;this._syncFloatingControls();
+    }
     try { e.target.setPointerCapture?.(e.pointerId); } catch (_) { /* pointer may already be gone */ }
 
     const targetLight = e.target.closest('.light');
@@ -6642,6 +6756,7 @@ class SpatialLightColorCard extends HTMLElement {
       this._pendingElementTap = null;
     }
     this._elementLongPressTriggered = false;
+    if(this._floatingSelectionPointer===e.pointerId){this._floatingSelectionPointer=null;this._syncFloatingControls();}
   }
 
   _onPointerCancel() {
@@ -6760,6 +6875,9 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _cancelActiveInteractions() {
+    this._floatingSelectionPointer=null;
+    this._floatingControlDrag=null;
+    this._syncFloatingControls();
     this._dragState = null;
     if (this.shadowRoot) {
       this.shadowRoot.querySelectorAll('.light.dragging').forEach(node => node.classList.remove('dragging'));
@@ -9485,9 +9603,7 @@ class SpatialLightColorCard extends HTMLElement {
       this._updateControlValues(controlContext);
     }
     // Show/hide floating controls if used
-    if (this._els.controlsFloating) {
-      this._els.controlsFloating.classList.toggle('visible', shouldShowControls);
-    }
+    this._syncFloatingControls();
     // Show/hide below controls if used
     if (this._els.controlsBelow) {
       this._els.controlsBelow.classList.toggle('visible', shouldShowControls);
@@ -9626,6 +9742,8 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.label_mode) yamlLines.push(`label_mode: ${this._config.label_mode}`);
     yamlLines.push(`always_show_controls: ${!!this._config.always_show_controls}`);
     yamlLines.push(`controls_below: ${!!this._config.controls_below}`);
+    if(this._config.floating_controls_draggable)yamlLines.push('floating_controls_draggable: true');
+    if(this._config.floating_controls_hide_during_selection===false)yamlLines.push('floating_controls_hide_during_selection: false');
     yamlLines.push(`show_entity_icons: ${!!this._config.show_entity_icons}`);
     if (this._config.show_power_button === false) yamlLines.push('show_power_button: false');
     yamlLines.push(`switch_single_tap: ${!!this._config.switch_single_tap}`);
@@ -11589,6 +11707,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Controls Below Canvas</div><div class="sublabel">Place controls below instead of floating overlay</div></div>
               <ha-switch id="cfgControlsBelow"></ha-switch>
             </div>
+            <div class="option-row"><div><div class="label">Draggable floating controls</div><div class="sublabel">Move the floating panel with its handle</div></div><ha-switch id="cfgFloatingDraggable"></ha-switch></div>
+            <div class="option-row"><div><div class="label">Hide floating controls while selecting</div><div class="sublabel">Show the panel only after the pointer gesture finishes</div></div><ha-switch id="cfgFloatingHideSelection"></ha-switch></div>
             <div class="input-row">
               <label for="cfgMobileControlsLayout">Mobile controls layout</label>
               <select id="cfgMobileControlsLayout">
@@ -11919,6 +12039,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgShowPowerButton: c.show_power_button !== false,
       cfgAlwaysControls: c.always_show_controls || false,
       cfgControlsBelow: c.controls_below !== false,
+      cfgFloatingDraggable: c.floating_controls_draggable===true,
+      cfgFloatingHideSelection: c.floating_controls_hide_during_selection!==false,
       cfgSwitchTap: c.switch_single_tap || false,
       cfgUndo: c.undo === true,
       cfgUndoExternal: c.undo_external !== false,
@@ -12343,6 +12465,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgAlwaysControls', 'always_show_controls');
     this._bindSwitch('cfgShowPowerButton', 'show_power_button');
     this._bindSwitch('cfgControlsBelow', 'controls_below');
+    this._bindSwitch('cfgFloatingDraggable','floating_controls_draggable');
+    this._bindSwitch('cfgFloatingHideSelection','floating_controls_hide_during_selection');
     const mobileLayout = root.getElementById('cfgMobileControlsLayout');
     if (mobileLayout) mobileLayout.addEventListener('change', () => {
       if (mobileLayout.value === 'centered') this._config.mobile_controls_layout = 'centered';

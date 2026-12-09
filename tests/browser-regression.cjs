@@ -527,7 +527,7 @@ test('palette gallery and shuffle preserve individual brightness, off lights and
     s['light.group']={...s['light.group'],attributes:{...s['light.group'].attributes,entity_id:['light.a','light.b','light.c','light.protected']}};
     c.hass={...h,states:s};
   });
-  await light(page,'light.group').click();await selected(page,['light.group']);
+  await light(page,'light.group').click();await selected(page,['light.a','light.b','light.c']);
   await page.locator('[data-shuffle-colors]').click();
   await page.waitForFunction(()=>window.calls.length===2);
   const shuffled=await page.evaluate(()=>window.calls);

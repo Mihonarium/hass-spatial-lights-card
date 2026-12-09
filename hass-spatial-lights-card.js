@@ -4637,7 +4637,7 @@ class SpatialLightColorCard extends HTMLElement {
       .scene-tool,.group-preset-button { display:inline-flex; flex-direction:row; align-items:center; justify-content:center; gap:5px; padding:5px 9px; min-height:36px; max-width:100%; font:inherit; font-size:12px; font-weight:500; color:var(--text-primary); background:transparent; border:1px solid var(--border-subtle); border-radius:8px; cursor:pointer; overflow-wrap:anywhere; transition:background var(--transition-fast),border-color var(--transition-fast); }
       .scene-tool-save { background:var(--surface-tertiary); border-color:var(--border-medium); }
       .scene-tool svg { width:17px; height:17px; flex-shrink:0; }
-      .scene-rail { display:flex; align-items:stretch; gap:8px; overflow-x:auto; overflow-y:hidden; min-width:0; width:100%; padding:2px 2px 6px; scroll-snap-type:x proximity; scrollbar-width:thin; overscroll-behavior-x:contain; touch-action:pan-x; }
+      .scene-rail { display:flex; align-items:stretch; gap:8px; overflow-x:auto; overflow-y:hidden; min-width:0; width:100%; padding:2px 2px 6px; scroll-snap-type:x proximity; scrollbar-width:thin; overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
       .scene-tile { position:relative; display:flex; flex-direction:column; align-items:stretch; text-align:left; gap:3px; flex:0 0 124px; width:124px; min-width:0; padding:5px 5px 7px; scroll-snap-align:start; font:inherit; color:var(--text-primary); background:var(--surface-tertiary); border:1px solid var(--border-subtle); border-radius:10px; cursor:pointer; transition:background var(--transition-fast),border-color var(--transition-fast); }
       .scene-tile-art { display:block; position:relative; width:100%; min-width:0; }
       .scene-swatch { position:relative; display:flex; align-items:stretch; height:36px; width:100%; border-radius:6px; overflow:hidden; background:var(--surface-primary); box-shadow:inset 0 0 0 1px var(--border-subtle); }
@@ -8554,7 +8554,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _scenePaletteHtml(palette,source='') {
     const esc=v=>this._escapeHtml(v);
-    if(!palette?.length)return '<span class="scene-swatch scene-swatch-unavailable" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="16" height="16" rx="5"/><path d="M8 12h8M12 8v8" opacity=".55"/></svg><span>No preview</span></span>';
+    if(!palette?.length)return '<span class="scene-swatch scene-swatch-unavailable" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="4" width="17" height="16" rx="4"/><circle cx="9" cy="9" r="1.5"/><path d="m4 16 5-4 4 3 3-4 4 5" stroke-linejoin="round" opacity=".7"/></svg><span>No preview</span></span>';
     const allOff=palette.every(p=>p.kind==='off');
     return '<span class="scene-swatch" data-palette-source="'+esc(source)+'" aria-hidden="true">'+palette.map(p=>{
       const style='flex:'+Math.max(1,Math.min(10000,Number(p.count)||1))+' 1 0;'+(p.kind==='color'?'background:rgb('+p.rgb.map(v=>Math.max(0,Math.min(255,Math.round(v)))).join(',')+');':'');

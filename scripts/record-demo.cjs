@@ -343,10 +343,10 @@ async function setup(stage, home, check) {
 }
 
 const STORIES = {
-  hero: { run: hero, width: 960, height: 808, config: { show_matching_scenes: false, show_save_scene: false } },
+  hero: { run: hero, width: 960, height: 808, config: { show_matching_scenes: false, show_save_scene: false, shuffle_colors:false } },
   tour: { run: tour, width: 960, height: 920 },
   setup: { run: setup, width: 960, height: 900, editor: true, prepare: home => { home.lights = home.lights.filter(l => SETUP_LIGHTS.test(l.id)); home.scenes = []; home.cardConfig = SETUP_CARD; } },
-  mobile: { run: mobile, width: 390, height: 624, mobile: true, config: { light_size: 16, show_multi_select: false, show_save_scene: false } },
+  mobile: { run: mobile, width: 390, height: 624, mobile: true, config: { light_size: 16, show_multi_select: false, show_save_scene: false, shuffle_colors:false } },
 };
 
 // Runner -------------------------------------------------------------------------------------------------

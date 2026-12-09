@@ -932,6 +932,7 @@ class SpatialLightColorCard extends HTMLElement {
     }
 
     this._autoImageRatio=null;
+    if(!config.show_multi_select)this._multiSelect=false;
     const backgroundImage = this._normalizeBackgroundImage(config.background_image);
 
     // Normalize light_size (can be number for pixels)
@@ -7274,6 +7275,14 @@ class SpatialLightColorCard extends HTMLElement {
     const excluded=new Set(this._config.group_selection_exclusions||[]);
     if(!excluded.size)return [...ids];
     const explicit=new Set(ids),out=new Set();
+    const verified=(id,seen=new Set())=>{
+      if(typeof id!=='string'||seen.has(id)||excluded.has(id)||!this._hass?.states?.[id])return false;
+      const children=id.startsWith('light.')?this._knownLightGroupMembers(id):this._groupMembersOf(id);
+      if(children===null)return true;
+      if(!children.length)return !id.startsWith('light.')&&!id.startsWith('scene.');
+      const next=new Set(seen);next.add(id);
+      return children.every(child=>verified(child,next));
+    };
     const visit=(id,ancestors=new Set(),direct=false)=>{
       if(ancestors.has(id)||(!direct&&excluded.has(id)))return;
       const children=id.startsWith('light.')?this._knownLightGroupMembers(id):this._groupMembersOf(id);
@@ -7284,9 +7293,7 @@ class SpatialLightColorCard extends HTMLElement {
         if(id.startsWith('scene.'))return;
         out.add(id);return;
       }
-      const leaves=id.startsWith('light.')?this._expandLightMembers([id]):null;
-      const members=this._expandGroupMembers(id);
-      const unsafe=[...members].some(m=>excluded.has(m))||id.startsWith('light.')&&(!leaves||[...leaves].some(m=>excluded.has(m)));
+      const unsafe=!children.every(child=>verified(child,new Set([id])));
       if(!unsafe){out.add(id);return;}
       // Scenes cannot be partially applied.
       if(!id.startsWith('light.'))return;
@@ -8547,7 +8554,7 @@ class SpatialLightColorCard extends HTMLElement {
     if(!name)return false;
     // Unique config id, not the entity ID; this is the API used by HA's
     // scene editor. Never overwrite an existing scene implicitly.
-    const id=typeof crypto?.randomUUID==='function'?crypto.randomUUID().replaceAll('-',''):Date.now().toString(36)+Math.random().toString(36).slice(2);
+    const id=typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'?crypto.randomUUID().replaceAll('-',''):Date.now().toString(36)+Math.random().toString(36).slice(2);
     try{
       await this._hass.callApi('POST','config/scene/config/'+id,{id,name,entities});
       this._announce('Saved scene: '+name);
@@ -9156,7 +9163,12 @@ class SpatialLightColorCard extends HTMLElement {
 
   _relativeBrightnessLevels(ids) {
     const key=JSON.stringify(ids.slice().sort());
-    const read=id=>{const st=this._hass?.states?.[id];const b=st?.attributes?.brightness;return Number.isFinite(b)&&b>0?b:255;};
+    this._lastRelativeLevels ||= new Map();
+    const read=id=>{
+      const st=this._hass?.states?.[id],b=st?.attributes?.brightness;
+      if(st?.state==='on'&&Number.isFinite(b)&&b>0){this._lastRelativeLevels.set(id,b);return b;}
+      return this._lastRelativeLevels.get(id)||(Number.isFinite(b)&&b>0?b:255);
+    };
     const now=Date.now(),prior=this._relativeBrightnessBasis;
     if(prior?.key===key&&now-prior.at<1200)return ids.map(id=>prior.levels[id]);
     const levels=Object.fromEntries(ids.map(id=>[id,read(id)]));
@@ -10950,6 +10962,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       .setup-fields label:has(input[type=checkbox]) { flex-direction:row; align-items:center; }
       .setup-fields input:not([type=checkbox]),.setup-fields select { font:inherit; color:inherit; background:var(--secondary-background-color,#eee); padding:7px; border:1px solid var(--divider-color,#aaa); border-radius:5px; }
       .setup-light-list { max-height:220px; overflow:auto; }
+      .setup-multi { display:flex; align-items:center; gap:6px; margin-top:12px; }
       .setup-light-list details { margin:6px 0; }
       .setup-light-list details label { margin:5px 0 5px 10px; }
 
@@ -11440,6 +11453,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
             <label>Icon-only override</label>
             <ha-switch data-entity="${entity}" data-key="iconOnly" ${hasIconOnlyOverride && iconOnlyChecked ? 'checked' : ''}></ha-switch>
           </div>
+          <div class="override-switch"><label>Exclude from group selection</label><input type="checkbox" data-group-exclude="${this._esc(entity)}" ${(this._config.group_selection_exclusions||[]).includes(entity)?'checked':''}></div>
           <div class="override-subsection">Glow Override</div>
           <div class="override-switch">
             <label>Enable glow</label>
@@ -12731,7 +12745,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
         ['areas','Arrange by Home Assistant areas','Automatically group lights into rooms.'],
         ['blank','Freeform canvas','Use the original simple layout.']
       ].map(([id,title,desc])=>'<button type="button" data-setup-mode="'+id+'"><strong>'+title+'</strong><small>'+desc+'</small></button>').join('')+'</div>'+
-      '<div class="setup-fields"></div><p class="setup-message" role="status"></p><div class="setup-bottom"><button data-setup-close type="button">Cancel</button><button type="button" id="setupApply" disabled>Continue</button></div>';
+      '<div class="setup-fields"></div>'+(this._config.setup_pending||!(this._config.entities||[]).length&&!this._config.floorplan_geometry&&!this._config.easy_floorplan_source?'<label class="setup-multi"><input id="setupMultiSelect" type="checkbox"> Show optional multi-select button</label>':'')+'<p class="setup-message" role="status"></p><div class="setup-bottom"><button data-setup-close type="button">Cancel</button><button type="button" id="setupApply" disabled>Continue</button></div>';
     root.appendChild(dialog);
     const q=k=>dialog.querySelector(k),fields=q('.setup-fields'),message=q('.setup-message'),apply=q('#setupApply');
     let mode=null,imageData=null,ratio=null,source=null,loading=false;
@@ -12784,7 +12798,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
     apply.onclick=async()=>{
       if(!mode||loading)return;
       const ids=[...fields.querySelectorAll('[name=setupLight]:checked')].map(e=>e.value);
-      let next={...this._config,show_matching_scenes:true,show_save_scene:true,show_live_colors:true,selection_shape:'hold_lasso',show_multi_select:true,auto_room_detection:true,floating_controls_auto_place:true};
+      let next={...this._config};
+      if(this._config.setup_pending||!current.size&&!this._config.floorplan_geometry&&!this._config.easy_floorplan_source){
+        next={...next,show_matching_scenes:true,show_save_scene:true,show_live_colors:true,selection_shape:'hold_lasso',show_multi_select:!!q('#setupMultiSelect')?.checked,auto_room_detection:true,floating_controls_auto_place:true};
+      }
+      next.glow_walls=[];next.canvas_elements=[];delete next.selection_zones;
       delete next.setup_pending;delete next.easy_floorplan_source;delete next.easy_floorplan;delete next.easy_floorplan_floor;delete next.floorplan_geometry;delete next.background_image;delete next.aspect_ratio;
       if(!this._config.setup_pending&&((this._config.entities||[]).length||this._config.floorplan_geometry||this._config.easy_floorplan_source)&&!window.confirm('Replace this card’s existing layout?'))return;
       if(mode==='link'){if(!source)return;next={...next,entities:[],positions:{},easy_floorplan_source:source,tap_room_to_select:true};}
@@ -13284,6 +13302,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
     }
 
     // --- Per-entity overrides ---
+    root.querySelectorAll('[data-group-exclude]').forEach(el=>el.addEventListener('change',()=>{
+      const ids=new Set(this._config.group_selection_exclusions||[]);
+      if(el.checked)ids.add(el.dataset.groupExclude);else ids.delete(el.dataset.groupExclude);
+      this._config.group_selection_exclusions=[...ids];this._fireConfigChanged();
+    }));
     root.querySelectorAll('.entity-overrides input[data-key="label"]').forEach(inp => {
       this._bindEntityOverride(inp, (entity, val) => {
         if (!this._config.label_overrides) this._config.label_overrides = {};

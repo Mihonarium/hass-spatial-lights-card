@@ -52,6 +52,27 @@ Very useful when you have a lot of lights, and searching for the one you need by
 
 ---
 
+
+## Lighting combinations (experimental)
+
+Configure `group_presets` to show named combinations beneath the existing color presets when exactly the specified lights are selected. Each light can have its own state, brightness (1–255), and RGB color or color temperature in kelvin.
+
+```yaml
+group_presets:
+  - name: Evening
+    states:
+      light.ceiling:
+        state: "off"
+      light.floor_lamp:
+        brightness: 90
+        color_temp_kelvin: 2700
+      light.accent:
+        brightness: 120
+        rgb_color: [190, 100, 255]
+```
+
+All members must be configured light entities on this card. A combination is disabled if a member is unavailable or reports incompatible capabilities. It sends commands only to its explicitly configured members; if those entities are themselves Home Assistant light groups, their underlying members may also be affected. Applying a combination is not atomic. Live capture and editing are not yet implemented.
+
 ## Installation
 
 ### Via HACS (Recommended)

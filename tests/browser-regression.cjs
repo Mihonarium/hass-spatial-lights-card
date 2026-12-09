@@ -399,3 +399,50 @@ test('scene capture is available by default for admins, independently of matchin
   await save.waitFor({state:'detached'});
   assert.deepEqual(errors,[]);
 });
+
+test('visual settings expose advanced collections, adaptive options and inherited fixture overrides',async t=>{
+  const {page,errors}=await fixture(t);
+  await page.evaluate(()=>{
+    const e=document.createElement('spatial-light-color-card-editor');e._haElementsLoaded=true;
+    e.setConfig({entities:['light.a','light.b','light.c'],positions:{},icon_style:'emoji',temperature_range:[2200,6000],theme:{border_radius:'1rem'},glow:{enabled:true,gradient_stops:[[0,1],[100,0]]},glow_overrides:{'light.a':{width:'20%',enabled:false}},icon_only_overrides:{'light.a':false},adaptive_lighting:{enabled:true,adapt_color:false,transition:3.5},scene_members:{'scene.existing':['light.a']},group_presets:[{name:'Evening',states:{'light.a':{state:'on',brightness:100},'light.b':{state:'off'}}}],selection_zones:[{name:'Living',points:[[10,10],[40,10],[40,40]]}],script_buttons:[{script:'script.demo',data:{delay:2}}]});
+    const h=window.makeHass();h.states['scene.existing']={state:'unknown',attributes:{friendly_name:'Existing'}};
+    e.hass=h;document.querySelector('main').append(e);window.editor=e;
+  });
+  const editor=page.locator('spatial-light-color-card-editor'),config=()=>page.evaluate(()=>window.configEvents.at(-1));
+  assert.equal(await editor.locator('#cfgIconStyle').inputValue(),'emoji');
+  assert.equal(await editor.locator('#cfgTempMin').inputValue(),'2200');
+  assert.equal(await editor.locator('#cfgThemeRadius').inputValue(),'1rem');
+  assert.equal(await editor.locator('#cfgGlowGradient').inputValue(),'0, 1\n100, 0');
+  assert.equal(await editor.locator('#cfgAdaptiveTransition').inputValue(),'3.5');
+  const a=editor.locator('.entity-item[data-entity="light.a"]');await a.locator('.entity-main').click();
+  assert.equal(await a.locator('[data-inherit-key]').inputValue(),'false');
+  assert.equal(await a.locator('[data-glow-field="enabled"]').inputValue(),'false');
+  await a.locator('details.advanced-fields summary').click();
+  assert.equal(await a.locator('[data-glow-field="width"]').inputValue(),'20%');
+  await a.locator('[data-glow-field="width"]').fill('25%');await a.locator('[data-glow-field="width"]').blur();
+  assert.equal((await config()).glow_overrides['light.a'].width,'25%');
+  await a.locator('[data-glow-field="enabled"]').selectOption('');
+  assert.equal((await config()).glow_overrides['light.a'].enabled,undefined);
+  await a.locator('[data-inherit-key]').selectOption('');
+  assert.equal((await config()).icon_only_overrides,undefined);
+  // Open the same modal entry points through their visible settings buttons.
+  await editor.locator('#section-presets .section-header').click();
+  await editor.locator('[data-edit-collection="group_presets"]').click();
+  const dialog=page.locator('.collection-dialog');
+  await dialog.locator('[data-field="name"]').fill('Night');
+  await dialog.locator('[data-field="brightness"]').first().fill('80');
+  await dialog.locator('#collectionApply').click();
+  assert.equal((await config()).group_presets[0].name,'Night');
+  assert.equal((await config()).group_presets[0].states['light.a'].brightness,80);
+  await editor.locator('[data-edit-collection="scene_members"]').click();
+  await dialog.locator('#row0').selectOption('light.b');
+  await dialog.locator('[data-add-light="row0"]').click();
+  await dialog.locator('#collectionApply').click();
+  assert.deepEqual((await config()).scene_members['scene.existing'],['light.a','light.b']);
+  await editor.locator('#section-interaction .section-header').click();
+  await editor.locator('[data-edit-collection="selection_zones"]').click();
+  await dialog.locator('[data-field="points"]').fill('0, 0\n30, 0\n30, 30');
+  await dialog.locator('#collectionApply').click();
+  assert.deepEqual((await config()).selection_zones[0].points,[[0,0],[30,0],[30,30]]);
+  assert.deepEqual(errors,[]);
+});

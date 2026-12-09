@@ -11451,6 +11451,14 @@ class SpatialLightColorCardEditor extends HTMLElement {
       .setup-review-options { display:flex; flex-direction:column; gap:10px; margin:14px 0; }
       .setup-review-options label { display:flex; gap:8px; align-items:flex-start; font-size:14px; }
       .setup-review-options small { display:block; color:var(--secondary-text-color,#666); }
+      .advanced-fields { margin:8px 0; padding:8px; border:1px solid var(--divider-color,#ddd); border-radius:8px; }
+      .advanced-fields summary { cursor:pointer; font-weight:500; padding:4px 0; }
+      .advanced-fields[open] > *:not(summary) { margin-top:8px; }
+      .collection-block { border:1px solid var(--divider-color,#ddd); border-radius:8px; padding:12px; display:flex; flex-direction:column; gap:8px; }
+      .collection-member { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 0; }
+      .collection-member small { color:var(--secondary-text-color,#666); flex:1; overflow-wrap:anywhere; }
+      .combination-member { display:flex; flex-direction:column; align-items:stretch; border-top:1px solid var(--divider-color,#ddd); }
+      .collection-dialog textarea { width:100%; min-width:0; background:var(--secondary-background-color,#eee); color:inherit; border:1px solid var(--divider-color,#aaa); padding:7px; border-radius:5px; font:inherit; }
       .geometry-setup-progress { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 12px; border-bottom:1px solid var(--divider-color,#ddd); }
       .geometry-setup-progress small { display:block; color:var(--secondary-text-color,#666); }
       .setup-top,.setup-bottom { display:flex; align-items:center; justify-content:space-between; gap:8px; }
@@ -11959,13 +11967,13 @@ class SpatialLightColorCardEditor extends HTMLElement {
           </div>
           <div class="override-switch">
             <label>Icon-only override</label>
-            <ha-switch data-entity="${entity}" data-key="iconOnly" ${hasIconOnlyOverride && iconOnlyChecked ? 'checked' : ''}></ha-switch>
+            <select data-entity="${this._esc(entity)}" data-inherit-key="icon_only_overrides"><option value="" ${!hasIconOnlyOverride?'selected':''}>Inherit</option><option value="true" ${hasIconOnlyOverride&&iconOnlyChecked?'selected':''}>On</option><option value="false" ${hasIconOnlyOverride&&!iconOnlyChecked?'selected':''}>Off</option></select>
           </div>
           <div class="override-switch"><label>Exclude from group selection</label><input type="checkbox" data-group-exclude="${this._esc(entity)}" ${(this._config.group_selection_exclusions||[]).includes(entity)?'checked':''}></div>
           <div class="override-subsection">Glow Override</div>
           <div class="override-switch">
             <label>Enable glow</label>
-            <ha-switch data-entity="${entity}" data-key="glowEnabled" ${glowOverrideEnabled ? 'checked' : ''}></ha-switch>
+            <select data-entity="${this._esc(entity)}" data-glow-field="enabled"><option value="" ${glowOverride.enabled==null?'selected':''}>Inherit</option><option value="true" ${glowOverrideEnabled?'selected':''}>On</option><option value="false" ${glowOverride.enabled===false?'selected':''}>Off</option></select>
           </div>
           <div class="override-row">
             <label>Shape</label>
@@ -11993,6 +12001,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
             <label>Intensity</label>
             <input type="number" data-entity="${entity}" data-key="glowIntensity" value="${glowOverrideIntensity}" placeholder="Global" min="0" max="1" step="0.05">
           </div>
+          <details class="advanced-fields"><summary>Advanced glow overrides</summary>
+            ${[['width','Width (px or %)'],['length','Length (px or %)'],['blur','Blur (px)'],['offset_x','X offset (px)'],['offset_y','Y offset (px)'],['spread','Spread'],['start_width','Start width (0–1)'],['edge_softness','Edge softness (0–1)'],['color','Color']].map(([key,label])=>'<div class="override-row"><label>'+label+'</label><input type="text" data-entity="'+this._esc(entity)+'" data-glow-field="'+key+'" value="'+this._esc(glowOverride[key]??'')+'" placeholder="Inherit"></div>').join('')}
+            <div class="override-row"><label>Falloff</label><select data-entity="${this._esc(entity)}" data-glow-field="falloff"><option value="">Inherit</option>${SpatialLightColorCard.GLOW_FALLOFFS.map(v=>'<option '+(glowOverride.falloff===v?'selected ':'')+'value="'+v+'">'+v+'</option>').join('')}</select></div>
+            <div class="override-row"><label>Scale with brightness</label><select data-entity="${this._esc(entity)}" data-glow-field="scale_with_brightness"><option value="" ${glowOverride.scale_with_brightness==null?'selected':''}>Inherit</option><option value="true" ${glowOverride.scale_with_brightness===true?'selected':''}>On</option><option value="false" ${glowOverride.scale_with_brightness===false?'selected':''}>Off</option></select></div>
+            <div class="override-row"><label>Gradient stops</label><textarea data-entity="${this._esc(entity)}" data-glow-field="gradient_stops" rows="3" placeholder="Inherit · position %, opacity (0–1)">${this._esc((glowOverride.gradient_stops||[]).map(p=>p.join(', ')).join('\n'))}</textarea></div>
+          </details>
           <div class="override-subsection">Style Override</div>
           <div class="override-row">
             <label>Custom CSS</label>
@@ -12481,9 +12495,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div class="sublabel">Hold empty space for 300 ms, then draw a freehand selection without lifting. Normal drags remain rectangular.</div>
             </div>
             <div class="option-row">
-              <div><div class="label">Tap room to select</div><div class="sublabel">Select lights inside imported areas or YAML selection zones</div></div>
+              <div><div class="label">Tap room to select</div><div class="sublabel">Select lights inside imported or drawn rooms and custom zones</div></div>
               <ha-switch id="cfgRoomTap"></ha-switch>
             </div>
+            <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="selection_zones">Custom selection zones (${Array.isArray(config.selection_zones)?config.selection_zones.length:0})</button><div class="sublabel">Edit invisible selection polygons; draw visible rooms in the floor plan editor.</div></div>
+            <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="group_selection_exclusions">Protected lights (${Array.isArray(config.group_selection_exclusions)?config.group_selection_exclusions.length:0})</button><div class="sublabel">Exclude lights from group selection, including lights outside the canvas.</div></div>
             <div class="option-row"><div><div class="label">Detect rooms from walls</div><div class="sublabel">Use enclosed spaces without manually drawing selection polygons</div></div><ha-switch id="cfgAutoRooms"></ha-switch></div>
             <div class="option-row"><div><div class="label">Multi-select button</div><div class="sublabel">Tap individual lights to add or remove them without holding a modifier</div></div><ha-switch id="cfgMultiSelect"></ha-switch></div>
             <div class="option-row"><div><div class="label">Relative brightness</div><div class="sublabel">Preserve relative levels; 100% means the brightest light, not every light</div></div><ha-switch id="cfgRelativeBrightness"></ha-switch></div>
@@ -12505,6 +12521,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Show Entity Icons</div><div class="sublabel">Display MDI icons on light circles</div></div>
               <ha-switch id="cfgShowIcons"></ha-switch>
             </div>
+            <div class="input-row"><label for="cfgIconStyle">Icon style</label><select id="cfgIconStyle"><option value="mdi">Material Design icons</option><option value="emoji">Emoji</option></select></div>
             <div class="option-row">
               <div><div class="label">Icon-Only Mode</div><div class="sublabel">Show icons without filled circles</div></div>
               <ha-switch id="cfgIconOnly"></ha-switch>
@@ -12569,8 +12586,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
                 <input type="number" id="cfgThemeGlassBlur" min="0" max="60" step="1" placeholder="16">
               </div>
               <div class="input-row">
-                <label for="cfgThemeRadius">Corner Radius (px)</label>
-                <input type="number" id="cfgThemeRadius" min="0" max="48" step="1" placeholder="Theme default">
+                <label for="cfgThemeRadius">Corner radius (px or CSS length)</label>
+                <input type="text" id="cfgThemeRadius" placeholder="Theme default">
               </div>
             </div>
             <div class="input-row">
@@ -12738,13 +12755,15 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <ha-switch id="cfgMatchingScenes"></ha-switch>
             </div>
             <div class="option-row"><div><div class="label">Save scenes from selection</div><div class="sublabel">Show “Save scene” when lights are selected. Creates a persistent scene containing their current states. Requires Home Assistant scene editing permission.</div></div><ha-switch id="cfgSaveScene"></ha-switch></div>
+            <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="scene_members">Custom scene membership (${Object.keys(config.scene_members||{}).length})</button><div class="sublabel">For scenes whose integration does not expose their member lights.</div></div>
+            <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="group_presets">Lighting combinations (${Array.isArray(config.group_presets)?config.group_presets.length:0})</button><div class="sublabel">Edit card-specific combinations or capture current light states. For persistent HA scenes, use Save scene on the card.</div></div>
             <div class="option-row">
               <div><div class="label">Shuffle colors</div><div class="sublabel">Redistribute existing colors among compatible selected lights</div></div>
               <ha-switch id="cfgShuffleColors"></ha-switch>
             </div>
             <div class="input-row">
               <label>Selection scripts</label><div class="sublabel">Each script receives the selected entities as entity_id. Scripts can have side effects outside the selection.</div>
-              <div id="selectionScriptRows">${(Array.isArray(config.script_buttons)?config.script_buttons:[]).filter(Boolean).map((v,i)=>{const p=typeof v==='string'?{script:v}:v;return '<div class="two-col"><input data-script-label="'+i+'" type="text" placeholder="Label" value="'+this._esc(p.name||'')+'"><span>'+this._esc(p.script||'')+' <button type="button" data-remove-script="'+i+'">Remove</button></span></div>';}).join('')}</div>
+              <div id="selectionScriptRows">${(Array.isArray(config.script_buttons)?config.script_buttons:[]).map((v,i)=>{const p=typeof v==='string'?{script:v}:v;if(!p)return '';return '<div class="collection-block"><div class="two-col"><input data-script-label="'+i+'" type="text" placeholder="Label" value="'+this._esc(p.name||'')+'"><span>'+this._esc(p.script||'')+' <button type="button" data-remove-script="'+i+'">Remove</button></span></div><details class="advanced-fields"><summary>Script arguments</summary><textarea data-script-data="'+i+'" rows="3" class="custom-css-textarea" placeholder="{}">'+this._esc(p.data?JSON.stringify(p.data,null,2):'')+'</textarea><small>JSON object; entity_id is supplied automatically.</small></details></div>';}).join('')}</div>
               <div class="two-col"><input id="newSelectionScript" list="selectionScriptChoices" placeholder="script.my_script"><button class="add-ce-btn" id="addSelectionScript" type="button">Add script</button></div>
               <datalist id="selectionScriptChoices">${Object.keys(this._hass?.states||{}).filter(id=>id.startsWith('script.')).sort().map(id=>'<option value="'+this._esc(id)+'">').join('')}</datalist>
             </div>
@@ -12830,6 +12849,12 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Adaptive: turn on lights</div><div class="sublabel">Applying adaptive lighting also turns on lights that are off</div></div>
               <ha-switch id="cfgAdaptiveTurnOn"></ha-switch>
             </div>
+            <details class="advanced-fields"><summary>Advanced Adaptive Lighting options</summary>
+              <div class="input-row"><label for="cfgAdaptiveName">Button label</label><input id="cfgAdaptiveName" type="text" placeholder="Adaptive"></div>
+              <div class="input-row"><label for="cfgAdaptiveIcon">Button icon</label><input id="cfgAdaptiveIcon" type="text" placeholder="mdi:theme-light-dark"></div>
+              <div class="input-row"><label for="cfgAdaptiveTransition">Transition (seconds)</label><input id="cfgAdaptiveTransition" type="number" min="0" step="any" placeholder="Integration default"></div>
+              ${[['Brightness','cfgAdaptiveBrightness'],['Color','cfgAdaptiveColor'],['Prefer RGB','cfgAdaptiveRGB'],['Clear manual control','cfgAdaptiveClear']].map(([label,id])=>'<div class="option-row"><label for="'+id+'">'+label+'</label><ha-switch id="'+id+'"></ha-switch></div>').join('')}
+            </details>
           </div>
         </div>
 
@@ -12925,6 +12950,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
                 <textarea id="cfgGlowCustomShape" class="custom-css-textarea" rows="4" placeholder="angle, radius (one per line)&#10;0, 1&#10;90, 0.6&#10;180, 1&#10;270, 0.6">${glow.custom_shape ? glow.custom_shape.map(p => p[0] + ', ' + p[1]).join('\n') : ''}</textarea>
                 <div class="sublabel" style="margin-top:2px;">Polar coords: angle° (0=down, clockwise), radius 0–1. Min 3 points.</div>
               </div>
+              <details class="advanced-fields"><summary>Custom gradient stops</summary><label for="cfgGlowGradient">Position (0–100), opacity (0–1), one pair per line</label><textarea id="cfgGlowGradient" class="custom-css-textarea" rows="3" placeholder="0, 1&#10;50, 0.5&#10;100, 0"></textarea><div class="sublabel">Leave blank to use the selected falloff.</div></details>
               <div class="two-col">
                 <div class="input-row">
                   <label for="cfgGlowDirection">Direction (°)</label>
@@ -13081,7 +13107,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const th = c.theme || {};
     setVal('cfgThemeMode', c.theme_mode || 'auto');
     setVal('cfgThemeGlassBlur', th.glass_blur != null ? th.glass_blur : '');
-    setVal('cfgThemeRadius', th.border_radius != null ? parseFloat(th.border_radius) : '');
+    setVal('cfgThemeRadius', th.border_radius ?? '');
     const themePairs = {
       cfgThemeAccent: th.accent_color,
       cfgThemeCardBg: th.card_background,
@@ -13108,11 +13134,15 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const irv = root.getElementById('cfgIconRotationValue');
     if (irv) irv.textContent = `${c.icon_rotation || 0}°`;
     setVal('cfgIconMirror', c.icon_mirror || 'none');
+    setVal('cfgIconStyle',c.icon_style==='emoji'?'emoji':'mdi');
     setVal('cfgEffectFilterDefault', c.effect_filter_default || 'any');
     setVal('cfgEffectFilterSelected', c.effect_filter_selected || 'all');
 
     const alObj = (c.adaptive_lighting && typeof c.adaptive_lighting === 'object') ? c.adaptive_lighting : {};
     setVal('cfgAdaptiveSwitch', alObj.switch || '');
+    setVal('cfgAdaptiveName',alObj.name||'');
+    setVal('cfgAdaptiveIcon',alObj.icon||'');
+    setVal('cfgAdaptiveTransition',alObj.transition??'');
 
     // Background image (ha-picture-upload created programmatically after lazy load)
     let bgUrl = '';
@@ -13159,8 +13189,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
     setVal('cfgBinarySensorOffColorPicker', c.binary_sensor_off_color || '#2a2a2a');
 
     // Temperature
-    setVal('cfgTempMin', c.temperature_min != null ? c.temperature_min : '');
-    setVal('cfgTempMax', c.temperature_max != null ? c.temperature_max : '');
+    setVal('cfgTempMin', c.temperature_min ?? (Array.isArray(c.temperature_range)?c.temperature_range[0]:c.temperature_range?.min) ?? '');
+    setVal('cfgTempMax', c.temperature_max ?? (Array.isArray(c.temperature_range)?c.temperature_range[1]:c.temperature_range?.max) ?? '');
 
     // Glow settings
     const g = c.glow || {};
@@ -13171,6 +13201,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     const csEl = root.getElementById('cfgGlowCustomShape');
     if (csEl) csEl.value = g.custom_shape ? g.custom_shape.map(p => p[0] + ', ' + p[1]).join('\n') : '';
     setVal('cfgGlowFalloff', g.falloff || 'smooth');
+    setVal('cfgGlowGradient',(g.gradient_stops||[]).map(p=>p.join(', ')).join('\n'));
     setVal('cfgGlowDirection', g.direction != null ? g.direction : '');
     setVal('cfgGlowSpread', g.spread != null ? g.spread : '');
     setVal('cfgGlowLength', g.length != null ? g.length : '');
@@ -13210,6 +13241,10 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgShuffleColors: c.shuffle_colors === true,
       cfgAdaptiveEnabled: c.adaptive_lighting === true || !!(c.adaptive_lighting && typeof c.adaptive_lighting === 'object' && c.adaptive_lighting.enabled === true),
       cfgAdaptiveTurnOn: !!(c.adaptive_lighting && typeof c.adaptive_lighting === 'object' && c.adaptive_lighting.turn_on_lights),
+      cfgAdaptiveBrightness:alObj.adapt_brightness!==false,
+      cfgAdaptiveColor:alObj.adapt_color!==false,
+      cfgAdaptiveRGB:alObj.prefer_rgb_color===true,
+      cfgAdaptiveClear:alObj.clear_manual_control!==false,
       cfgShowPowerButton: c.show_power_button !== false,
       cfgAlwaysControls: c.always_show_controls || false,
       cfgControlsBelow: c.controls_below !== false,
@@ -13794,6 +13829,127 @@ class SpatialLightColorCardEditor extends HTMLElement {
     });
   }
 
+  _parsePairs(raw,min,minX,maxX,minY,maxY) {
+    const rows=raw.trim().split(/\n+/).filter(v=>v.trim()).map(line=>line.trim().split(/[\s,]+/));
+    if(rows.length<min||rows.length>500||rows.some(a=>a.length!==2||!a.every(v=>v!==''&&Number.isFinite(Number(v)))))throw Error('Enter at least '+min+' coordinate pairs, one per line.');
+    const points=rows.map(a=>a.map(Number));
+    if(points.some(([x,y])=>x<minX||x>maxX||y<minY||y>maxY))throw Error('Values must be within '+minX+'–'+maxX+' and '+minY+'–'+maxY+'.');
+    return points;
+  }
+
+  _editAdvancedCollection(key) {
+    const C=SpatialLightColorCard,root=this.shadowRoot,esc=v=>this._esc(v??'');
+    if(root.querySelector('dialog[open]'))return;
+    const kinds={
+      group_presets:['Lighting combinations','Card-local presets for an exact selection of at least two configured lights. Capture current states or specify values below.'],
+      scene_members:['Custom scene membership','Specify the actual lights affected by a scene when the integration does not report them. Native HA scene membership always takes precedence.'],
+      selection_zones:['Custom selection zones','Invisible polygonal zones use percentages of the canvas. For visually drawn room polygons, use Edit floor plan.'],
+      group_selection_exclusions:['Protected lights','These lights are excluded from group commands but can still be selected individually.']
+    };
+    if(!Object.hasOwn(kinds,key))return;
+    const raw=this._config[key],states=this._hass?.states||{};
+    const hex=rgb=>Array.isArray(rgb)&&rgb.length===3?'#'+rgb.map(v=>Math.max(0,Math.min(255,Math.round(Number(v)||0))).toString(16).padStart(2,'0')).join(''):'';
+    const stateRow=(id,v={})=>({id,state:v.state==='off'?'off':'on',brightness:v.brightness??'',rgb:hex(v.rgb_color),kelvin:v.color_temp_kelvin??''});
+    const capture=id=>{
+      const st=states[id],a=st?.attributes||{};
+      if(!st||!['on','off'].includes(st.state))return stateRow(id);
+      return stateRow(id,{state:st.state,brightness:a.brightness,rgb_color:a.color_mode==='color_temp'?null:a.rgb_color,color_temp_kelvin:a.color_mode==='color_temp'?a.color_temp_kelvin:null});
+    };
+    let draft=key==='group_presets'?(Array.isArray(raw)?raw:[]).map(p=>({name:p.name||'',lights:Object.entries(p.states||{}).map(([id,v])=>stateRow(id,v))})):
+      key==='scene_members'?Object.entries(raw||{}).map(([scene,ids])=>({scene,lights:Array.isArray(ids)?[...ids]:[]})):
+      key==='selection_zones'?(Array.isArray(raw)?raw:[]).map(z=>({name:z.name||'',points:(z.points||[]).map(p=>Array.isArray(p)?p.join(', '):p.x+', '+p.y).join('\n')})):
+      Array.isArray(raw)?[...raw]:[];
+    const known=Object.keys(states).filter(id=>id.startsWith('light.')).sort(),configured=(this._config.entities||[]).filter(id=>id.startsWith('light.'));
+    const options=ids=>ids.map(id=>'<option value="'+esc(id)+'">'+esc(this._getEntityName(id))+' ('+esc(id)+')</option>').join('');
+    const picker=(ids,id)=>'<div class="two-col"><select id="'+id+'"><option value="">Choose a light…</option>'+options(ids)+'</select><button type="button" data-add-light="'+id+'">Add light</button></div>';
+    const dialog=document.createElement('dialog');dialog.className='setup-dialog collection-dialog';dialog.setAttribute('aria-label',kinds[key][0]);
+    dialog.innerHTML='<div class="setup-top"><strong>'+kinds[key][0]+'</strong><button type="button" data-collection-close aria-label="Close">×</button></div><p class="setup-description">'+kinds[key][1]+'</p><div class="setup-fields" id="collectionRows"></div><p role="status" id="collectionError" class="setup-message"></p><div class="setup-bottom"><button type="button" data-collection-close>Cancel</button><button type="button" class="setup-primary" id="collectionApply">Apply</button></div>';
+    root.appendChild(dialog);
+    const q=id=>dialog.querySelector(id),rows=q('#collectionRows'),message=q('#collectionError');
+    const pointPreview=raw=>{
+      try{const pts=this._parsePairs(raw,3,0,100,0,100);return '<svg viewBox="0 0 100 100" width="100" height="100" style="border:1px solid var(--divider-color,#888)"><polygon points="'+pts.map(p=>p.join(',')).join(' ')+'" fill="rgba(3,169,244,.18)" stroke="#03a9f4" stroke-width="1"/></svg>';}catch(_){return '';}
+    };
+    const input=(label,i,field,v,type='text',extra='')=>'<label>'+label+'<input type="'+type+'" data-row="'+i+'" data-field="'+field+'" value="'+esc(v)+'" '+extra+'></label>';
+    const render=()=>{
+      message.textContent='';
+      if(key==='group_selection_exclusions'){
+        rows.innerHTML=draft.map((id,i)=>'<div class="collection-member">'+esc(this._getEntityName(id))+' <small>'+esc(id)+'</small><button type="button" data-remove-row="'+i+'">Remove</button></div>').join('')+picker(known.filter(id=>!draft.includes(id)),'exclude');
+      }else{
+        rows.innerHTML=draft.map((p,i)=>{
+          let content='<div class="collection-block"><div class="setup-top"><strong>'+(i+1)+'. '+(key==='group_presets'?'Combination':key==='scene_members'?'Scene':'Zone')+'</strong><button type="button" data-remove-row="'+i+'">Remove</button></div>';
+          if(key==='selection_zones'){
+            content+=input('Name',i,'name',p.name)+'<label>Polygon points (x%, y%)<textarea data-row="'+i+'" data-field="points" rows="4">'+esc(p.points)+'</textarea></label><div data-zone-preview="'+i+'">'+pointPreview(p.points)+'</div>';
+          }else if(key==='scene_members'){
+            content+=input('Scene entity',i,'scene',p.scene,'text','list="collectionScenes" placeholder="scene.evening"');
+            content+=p.lights.map((id,j)=>'<div class="collection-member">'+esc(this._getEntityName(id))+' <small>'+esc(id)+'</small><button type="button" data-remove-member="'+i+':'+j+'">Remove</button></div>').join('');
+            content+=picker(known.filter(id=>!p.lights.includes(id)),'row'+i);
+          }else{
+            content+=input('Name',i,'name',p.name);
+            content+=p.lights.map((l,j)=>{
+              const a=' data-row="'+i+'" data-member="'+j+'" data-field="',on=l.state==='on';
+              return '<div class="collection-member combination-member"><div class="setup-top"><strong>'+esc(this._getEntityName(l.id))+'</strong><button type="button" data-remove-member="'+i+':'+j+'">Remove</button></div><small>'+esc(l.id)+'</small>'+
+                '<label>Power<select'+a+'state"><option value="on" '+(on?'selected':'')+'>On</option><option value="off" '+(!on?'selected':'')+'>Off</option></select></label>'+
+                '<div data-combo-on="'+i+':'+j+'" '+(!on?'hidden':'')+'><label>Brightness (1–255)<input type="number" min="1" max="255" '+a+'brightness" value="'+esc(l.brightness)+'" placeholder="Unchanged"></label><label>RGB color (hex)<input '+a+'rgb" value="'+esc(l.rgb)+'" placeholder="Unchanged"></label><label>Color temperature (K)<input type="number" min="1000" max="40000" '+a+'kelvin" value="'+esc(l.kelvin)+'" placeholder="Unchanged"></label><small>Specify color or temperature, not both.</small></div></div>';
+            }).join('');
+            content+=picker(configured.filter(id=>!p.lights.some(l=>l.id===id)),'row'+i)+'<button type="button" data-capture-row="'+i+'">Capture current light states</button>';
+          }
+          return content+'</div>';
+        }).join('')+'<button type="button" id="collectionAdd">+ Add '+(key==='group_presets'?'combination':key==='scene_members'?'scene mapping':'zone')+'</button>';
+        if(key==='scene_members')rows.insertAdjacentHTML('beforeend','<datalist id="collectionScenes">'+Object.keys(states).filter(id=>id.startsWith('scene.')).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist>');
+      }
+      q('#collectionAdd')?.addEventListener('click',()=>{
+        draft.push(key==='group_presets'?{name:'New combination',lights:[]}:key==='scene_members'?{scene:'',lights:[]}:{name:'New zone',points:'10, 10\n50, 10\n50, 50\n10, 50'});render();
+      });
+      rows.querySelectorAll('[data-remove-row]').forEach(b=>b.onclick=()=>{draft.splice(Number(b.dataset.removeRow),1);render();});
+      rows.querySelectorAll('[data-remove-member]').forEach(b=>b.onclick=()=>{const [i,j]=b.dataset.removeMember.split(':').map(Number);draft[i].lights.splice(j,1);render();});
+      rows.querySelectorAll('[data-add-light]').forEach(b=>b.onclick=()=>{
+        const pickerId=b.dataset.addLight,id=q('#'+pickerId).value;if(!id)return;
+        if(key==='group_selection_exclusions')draft.push(id);else{const p=draft[Number(pickerId.slice(3))];p.lights.push(key==='group_presets'?capture(id):id);}render();
+      });
+      rows.querySelectorAll('[data-capture-row]').forEach(b=>b.onclick=()=>{const p=draft[Number(b.dataset.captureRow)];p.lights=p.lights.map(l=>capture(l.id));render();});
+      rows.querySelectorAll('[data-row][data-field]').forEach(el=>{
+        const change=()=>{
+          const i=Number(el.dataset.row),j=el.dataset.member,field=el.dataset.field,obj=j==null?draft[i]:draft[i].lights[Number(j)];
+          obj[field]=el.value;
+          if(field==='points')q('[data-zone-preview="'+i+'"]').innerHTML=pointPreview(el.value);
+          if(field==='state')q('[data-combo-on="'+i+':'+j+'"]').hidden=el.value!=='on';
+        };
+        el.addEventListener('input',change);el.addEventListener('change',change);
+      });
+    };
+    q('#collectionApply').onclick=()=>{
+      try{
+        let value;
+        if(key==='group_presets'){
+          value=draft.map((p,i)=>{
+            if(!p.name.trim()||p.lights.length<2)throw Error('Combination '+(i+1)+' needs a name and at least two lights.');
+            return {name:p.name.trim(),states:Object.fromEntries(p.lights.map(l=>{
+              const st={state:l.state};
+              if(l.state==='on'){
+                if(String(l.brightness).trim())st.brightness=Number(l.brightness);
+                if(String(l.kelvin).trim())st.color_temp_kelvin=Number(l.kelvin);
+                if(l.rgb.trim()){if(!/^#[0-9a-f]{6}$/i.test(l.rgb.trim()))throw Error('Use a six-digit hex color such as #ffcc88.');st.rgb_color=l.rgb.trim().slice(1).match(/../g).map(v=>parseInt(v,16));}
+              }
+              return [l.id,st];
+            }))};
+          });
+          if(C.prototype._normalizeGroupPresets(value,configured).length!==value.length)throw Error('Every combination must use configured lights and valid brightness/color values (color or temperature, not both).');
+        }else if(key==='scene_members'){
+          if(draft.some(p=>!/^scene\.[a-z0-9_]+$/.test(p.scene.trim())||!p.lights.length))throw Error('Each mapping needs a scene entity and at least one light.');
+          value=Object.fromEntries(draft.map(p=>[p.scene.trim(),p.lights]));
+          if(Object.keys(value).length!==draft.length)throw Error('Each scene may only be mapped once.');
+        }else if(key==='selection_zones'){
+          value=draft.map(p=>({name:p.name.trim(),points:this._parsePairs(p.points,3,0,100,0,100)}));
+        }else value=draft;
+        if(Array.isArray(value)?value.length:Object.keys(value).length)this._config[key]=value;else delete this._config[key];
+        dialog.close();this._fireConfigChanged();this._render();
+      }catch(err){message.textContent=String(err.message||err);}
+    };
+    dialog.querySelectorAll('[data-collection-close]').forEach(b=>b.onclick=()=>dialog.close());
+    dialog.addEventListener('keydown',e=>e.stopPropagation());
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});render();dialog.showModal();
+  }
+
   _attachEditorListeners() {
     const root = this.shadowRoot;
     this._attachEasyFloorplanImporter();
@@ -13801,6 +13957,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     root.getElementById('skipSetupWizard')?.addEventListener('click',()=>{this._setupOffered=true;delete this._config.setup_pending;this._fireConfigChanged();this._render();});
     root.getElementById('quickPlaceLights')?.addEventListener('click',()=>this._openGeometryEditor('place'));
     root.getElementById('quickEditPlan')?.addEventListener('click',()=>this._openGeometryEditor());
+    root.querySelectorAll('[data-edit-collection]').forEach(b=>b.onclick=()=>this._editAdvancedCollection(b.dataset.editCollection));
     root.getElementById('openGeometryEditor')?.addEventListener('click',()=>this._openGeometryEditor());
 
     // Section collapse
@@ -14118,6 +14275,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     // --- Display/Layout/Interaction toggles ---
     this._bindSwitch('cfgMinimalUI', 'minimal_ui');
     this._bindSwitch('cfgShowIcons', 'show_entity_icons');
+    root.getElementById('cfgIconStyle')?.addEventListener('change',e=>{this._config.icon_style=e.target.value;this._fireConfigChanged();});
     this._bindSwitch('cfgIconOnly', 'icon_only_mode');
     this._bindSwitch('cfgLiveColors', 'show_live_colors');
     this._bindSwitch('cfgMatchingScenes', 'show_matching_scenes');
@@ -14162,6 +14320,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
       const i=Number(el.dataset.scriptLabel),p=this._config.script_buttons[i];
       this._config.script_buttons[i]={...(typeof p==='string'?{script:p}:p),name:el.value.trim()};this._fireConfigChanged();
     });
+    root.querySelectorAll('[data-script-data]').forEach(el=>el.onchange=()=>{
+      const i=Number(el.dataset.scriptData),raw=el.value.trim(),p=this._config.script_buttons[i];
+      try{const data=raw?JSON.parse(raw):{};if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Enter a JSON object.');el.setCustomValidity('');const next={...(typeof p==='string'?{script:p}:p)};if(Object.keys(data).length)next.data=data;else delete next.data;this._config.script_buttons[i]=next;this._fireConfigChanged();}
+      catch(err){el.setCustomValidity(String(err.message||err));el.reportValidity();}
+    });
     this._bindSwitch('cfgDynamicDoors','dynamic_doors');
     this._bindSwitch('cfgSharedAdaptive','shared_field_adaptive');
     root.getElementById('cfgSharedBackend')?.addEventListener('change',e=>{
@@ -14199,10 +14362,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       if (val == null) this._setThemeKey('glass_blur', null);
       else if (val >= 0 && val <= 60) this._setThemeKey('glass_blur', val);
     });
-    this._bindNumberInput('cfgThemeRadius', (val) => {
-      if (val == null) this._setThemeKey('border_radius', null);
-      else if (val >= 0 && val <= 48) this._setThemeKey('border_radius', val);
-    });
+    root.getElementById('cfgThemeRadius')?.addEventListener('change',e=>this._setThemeKey('border_radius',e.target.value.trim()));
     this._bindThemeColor('cfgThemeAccent', 'cfgThemeAccentPicker', 'accent_color');
     this._bindThemeColor('cfgThemeCardBg', 'cfgThemeCardBgPicker', 'card_background');
     this._bindThemeColor('cfgThemeCanvasBg', 'cfgThemeCanvasBgPicker', 'canvas_background');
@@ -14292,6 +14452,17 @@ class SpatialLightColorCardEditor extends HTMLElement {
     if (alTurnOn) {
       alTurnOn.addEventListener('change', () => {
         updateAdaptive(obj => { obj.turn_on_lights = !!alTurnOn.checked; });
+      });
+    }
+
+    for(const [id,key] of [['cfgAdaptiveBrightness','adapt_brightness'],['cfgAdaptiveColor','adapt_color'],['cfgAdaptiveRGB','prefer_rgb_color'],['cfgAdaptiveClear','clear_manual_control']]){
+      root.getElementById(id)?.addEventListener('change',e=>updateAdaptive(obj=>{obj[key]=e.target.checked;}));
+    }
+    for(const [id,key] of [['cfgAdaptiveName','name'],['cfgAdaptiveIcon','icon'],['cfgAdaptiveTransition','transition']]){
+      root.getElementById(id)?.addEventListener('change',e=>{
+        const v=e.target.value.trim();
+        if(key==='transition'&&v&&(!Number.isFinite(Number(v))||Number(v)<0))return;
+        updateAdaptive(obj=>{if(!v)delete obj[key];else obj[key]=key==='transition'?Number(v):v;});
       });
     }
 
@@ -14581,12 +14752,18 @@ class SpatialLightColorCardEditor extends HTMLElement {
     });
 
     // --- Temperature inputs ---
-    this._bindNumberInput('cfgTempMin', (val) => {
-      this._config.temperature_min = (val >= 1000 && val <= 10000) ? val : null;
-    });
-    this._bindNumberInput('cfgTempMax', (val) => {
-      this._config.temperature_max = (val >= 1000 && val <= 10000) ? val : null;
-    });
+    const editTemp=(key,val)=>{
+      const c=this._config,r=c.temperature_range;
+      if(r){
+        if(c.temperature_min==null)c.temperature_min=Array.isArray(r)?r[0]:r.min;
+        if(c.temperature_max==null)c.temperature_max=Array.isArray(r)?r[1]:r.max;
+        delete c.temperature_range;
+      }
+      if(val==null)delete c[key];
+      else if(val>=1000&&val<=10000)c[key]=val;
+    };
+    this._bindNumberInput('cfgTempMin',val=>editTemp('temperature_min',val));
+    this._bindNumberInput('cfgTempMax',val=>editTemp('temperature_max',val));
 
     // --- Glow settings ---
     const ensureGlow = () => {
@@ -14648,6 +14825,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
       });
     }
 
+    root.getElementById('cfgGlowGradient')?.addEventListener('change',e=>{
+      const el=e.target,raw=el.value.trim();
+      try{const pairs=raw?this._parsePairs(raw,2,0,100,0,1):null;el.setCustomValidity('');ensureGlow();if(pairs)this._config.glow.gradient_stops=pairs;else delete this._config.glow.gradient_stops;this._fireConfigChanged();}
+      catch(err){el.setCustomValidity(err.message);el.reportValidity();}
+    });
     // Glow number inputs
     const glowNumFields = [
       ['cfgGlowDirection', 'direction'],
@@ -14821,6 +15003,35 @@ class SpatialLightColorCardEditor extends HTMLElement {
     }
 
     // --- Per-entity glow overrides ---
+    root.querySelectorAll('[data-inherit-key]').forEach(el=>el.onchange=()=>{
+      const key=el.dataset.inheritKey,id=el.dataset.entity,obj=this._config[key]||={};
+      if(el.value==='')delete obj[id];else obj[id]=el.value==='true';
+      if(!Object.keys(obj).length)delete this._config[key];
+      this._fireConfigChanged();
+    });
+    root.querySelectorAll('[data-glow-field]').forEach(el=>el.onchange=()=>{
+      const id=el.dataset.entity,key=el.dataset.glowField,raw=el.value.trim();
+      const old=this._config.glow_overrides?.[id]||{},next={...old};
+      try{
+        if(!raw)delete next[key];
+        else if(key==='gradient_stops')next[key]=this._parsePairs(raw,2,0,100,0,1);
+        else if(['enabled','scale_with_brightness'].includes(key))next[key]=raw==='true';
+        else if(['width','length'].includes(key)){
+          const value=SpatialLightColorCard.normalizeGlowSize(raw,null);
+          if(value===null)throw Error('Enter a positive pixel value or percentage.');next[key]=value;
+        }else if(['falloff','color'].includes(key))next[key]=raw;
+        else {
+          const value=Number(raw);
+          if(!Number.isFinite(value)||(['start_width','edge_softness'].includes(key)&&(value<0||value>1))||(key==='blur'&&value<0)||(key==='spread'&&value<=0))throw Error('Enter a valid number.');
+          next[key]=value;
+        }
+        el.setCustomValidity('');
+      }catch(err){el.setCustomValidity(err.message);el.reportValidity();return;}
+      this._config.glow_overrides||={};
+      if(Object.keys(next).length)this._config.glow_overrides[id]=next;else delete this._config.glow_overrides[id];
+      if(!Object.keys(this._config.glow_overrides).length)delete this._config.glow_overrides;
+      this._fireConfigChanged();
+    });
     requestAnimationFrame(() => {
       root.querySelectorAll('.entity-overrides ha-switch[data-key="glowEnabled"]').forEach(sw => {
         sw.addEventListener('change', () => {

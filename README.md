@@ -77,7 +77,7 @@ group_presets:
 - **Shuffle colors:** redistributes current RGB or color-temperature values among compatible selected, powered-on lights, keeping fixture brightness and power. Known grouped light entities and active effects are skipped. The palette is preserved, not regenerated; the shuffle is not a uniform random sample of all possible assignments.
 - Both switches default to off. The new section does not appear unless relevant actions exist. Actions are revalidated immediately before dispatch; service calls are not atomic.
 
-Use Save scene to capture the currently selected light states as a persistent HA scene. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
+Use Save scene to capture the currently selected light states as a persistent HA scene. In Presets, **Lighting combinations** provides a visual editor for card-local combinations, including per-light power, brightness, RGB or temperature and capture of current states. **Custom scene membership** lets you configure explicit scene-to-light mappings. Selection scripts have an advanced JSON arguments field. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
 
 
 ## Easy Floorplan import and linked plans (experimental)
@@ -138,7 +138,7 @@ selection_zones:               # optional custom polygons, in canvas percentages
     points: [[10, 10], [50, 10], [50, 60], [10, 60]]
 ```
 
-The lasso draws a freehand polygon using the existing pointer/touch selection arbitration. Set `selection_shape: hold_lasso` (Interaction → Drag selection shape → Rectangle — hold for lasso) to keep rectangles for ordinary drags and temporarily arm a lasso by holding still on empty canvas for 300 ms. A small dotted ring and, where supported, haptic feedback indicate readiness. Continue drawing without lifting; the next ordinary drag is rectangular again. A hold without a drawn polygon leaves selection unchanged. Room taps and vertical page scrolling retain their existing behavior. Imported room polygons and optional custom zones can be tapped on empty canvas to select their contained entities; tapping an already exclusively selected room clears selection. The smallest containing zone takes precedence when zones overlap. Group exclusions affect spatial selection and select-all, but excluded entities remain individually selectable. All of these are opt-in. Rectangle selection remains unchanged by default.
+The lasso draws a freehand polygon using the existing pointer/touch selection arbitration. Set `selection_shape: hold_lasso` (Interaction → Drag selection shape → Rectangle — hold for lasso) to keep rectangles for ordinary drags and temporarily arm a lasso by holding still on empty canvas for 300 ms. A small dotted ring and, where supported, haptic feedback indicate readiness. Continue drawing without lifting; the next ordinary drag is rectangular again. A hold without a drawn polygon leaves selection unchanged. Room taps and vertical page scrolling retain their existing behavior. Imported room polygons and optional custom zones can be tapped on empty canvas to select their contained entities; tapping an already exclusively selected room clears selection. The smallest containing zone takes precedence when zones overlap. Group exclusions affect spatial selection and select-all, but excluded entities remain individually selectable. Interaction includes editors for custom selection-zone polygons and protected lights (including off-canvas lights). All of these are opt-in. Rectangle selection remains unchanged by default.
 
 
 ## Floor geometry and shared illumination (experimental)
@@ -1054,3 +1054,5 @@ This card made turning dozens of lights to nice colors in arbitrary ways much ea
 ### Browser regression tests (development)
 
 Run `node --test tests/*.test.cjs` for isolated logic tests. For real Chromium interaction tests, install the optional Playwright dependency (`npm install --no-save --no-package-lock playwright@1.56.1`), install Chromium (`npx playwright install chromium`, or set `CHROMIUM_PATH` to an installed Chromium binary), then run `node --test tests/browser-regression.cjs`. These tests use a mock Home Assistant state/service API, not actual HA or physical fixtures. They cover touchscreen multi-selection and scene capture, transactional guided placement, setup cancellation and modal undo/redo, and responsive floating controls on a 50-light plan.
+
+The visual editor also exposes advanced Adaptive Lighting fields, global and per-fixture gradient stops, per-fixture glow dimensions in px or %, and explicit inherit/on/off choices for glow and icon-only overrides. Arbitrary script arguments are entered as a validated JSON object.

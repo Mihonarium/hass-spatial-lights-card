@@ -53,11 +53,14 @@ Very useful when you have a lot of lights, and searching for the one you need by
 ---
 
 
-## Lighting combinations (experimental)
 
-Configure `group_presets` to show named combinations beneath the existing color presets when exactly the specified lights are selected. Each light can have its own state, brightness (1–255), and RGB color or color temperature in kelvin.
+## Selection-aware scenes and lighting combinations (experimental)
+
+Enable in the visual editor under Presets, or use:
 
 ```yaml
+show_matching_scenes: true
+shuffle_colors: true
 group_presets:
   - name: Evening
     states:
@@ -71,7 +74,12 @@ group_presets:
         rgb_color: [190, 100, 255]
 ```
 
-All members must be configured light entities on this card. A combination is disabled if a member is unavailable or reports incompatible capabilities. It sends commands only to its explicitly configured members; if those entities are themselves Home Assistant light groups, their underlying members may also be affected. Applying a combination is not atomic. Live capture and editing are not yet implemented.
+- **Matching scenes:** discover native Home Assistant scenes from their reported entity membership, and Hue scenes from their shared room/zone device and grouped light membership. Exact matches come first, followed by scenes wholly contained in the selection, with coverage labels. Scenes with unknown or non-light membership are omitted. If an integration does not expose membership, an advanced `scene_members` mapping can explicitly associate a scene with its affected light entities. This mapping must be accurate; it is not a way to restrict a scene's actual effects.
+- **Lighting combinations:** configured combinations appear for the exact selection, with individual power, brightness (1–255), and RGB or kelvin settings. Members must be configured card light entities. Unavailable or incompatible combinations are disabled. HA group entities may affect their underlying members.
+- **Shuffle colors:** redistributes current RGB or color-temperature values among compatible selected, powered-on lights, keeping fixture brightness and power. Known grouped light entities and active effects are skipped. The palette is preserved, not regenerated; the shuffle is not a uniform random sample of all possible assignments.
+- Both switches default to off. The new section does not appear unless relevant actions exist. Actions are revalidated immediately before dispatch; service calls are not atomic.
+
+Live capture of combinations and full visual editing are future work. Integration-specific membership metadata can be incomplete; verify behavior on your installation.
 
 ## Installation
 

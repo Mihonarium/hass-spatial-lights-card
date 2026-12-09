@@ -138,7 +138,7 @@ selection_zones:               # optional custom polygons, in canvas percentages
     points: [[10, 10], [50, 10], [50, 60], [10, 60]]
 ```
 
-The lasso draws a freehand polygon using the existing pointer/touch selection arbitration. Imported room polygons and optional custom zones can be tapped on empty canvas to select their contained entities; tapping an already exclusively selected room clears selection. The smallest containing zone takes precedence when zones overlap. Group exclusions affect spatial selection and select-all, but excluded entities remain individually selectable. All of these are opt-in. Rectangle selection remains unchanged by default.
+The lasso draws a freehand polygon using the existing pointer/touch selection arbitration. Set `selection_shape: hold_lasso` (Interaction → Drag selection shape → Rectangle — hold for lasso) to keep rectangles for ordinary drags and temporarily arm a lasso by holding still on empty canvas for 300 ms. A small dotted ring and, where supported, haptic feedback indicate readiness. Continue drawing without lifting; the next ordinary drag is rectangular again. A hold without a drawn polygon leaves selection unchanged. Room taps and vertical page scrolling retain their existing behavior. Imported room polygons and optional custom zones can be tapped on empty canvas to select their contained entities; tapping an already exclusively selected room clears selection. The smallest containing zone takes precedence when zones overlap. Group exclusions affect spatial selection and select-all, but excluded entities remain individually selectable. All of these are opt-in. Rectangle selection remains unchanged by default.
 
 
 ## Floor geometry and shared illumination (experimental)

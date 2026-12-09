@@ -1130,7 +1130,7 @@ class SpatialLightColorCard extends HTMLElement {
 
     // Bump wall config version to invalidate per-entity wall mask caches
     this._dynamicDoorKey=null;this._dynamicPlan=null;this._dynamicGlowWalls=null;
-    this._sharedFieldMasks?.clear();this._sharedFieldLastKey=null;
+    this._sharedFieldMasks?.clear();this._sharedFieldBuffers=null;this._sharedFieldLastKey=null;
     this._wallConfigVersion = (this._wallConfigVersion || 0) + 1;
     this._wallMaskPerEntity = {};
     if (this._wallMaskCache) this._wallMaskCache.clear();
@@ -1146,6 +1146,7 @@ class SpatialLightColorCard extends HTMLElement {
 
     // Clear caches on config change
     this._canvasElementCache = null;
+    this._sceneCatalog=null;
     this._customMaskCache = null;
     this._wallMaskCache = null;
     this._alSwitchCache = null;
@@ -2110,25 +2111,31 @@ class SpatialLightColorCard extends HTMLElement {
       this._initZigbeeGroupTracking();
       return;
     }
-    this._trackExternalChanges(prev, hass);
-    // H3: HA fires `set hass` whenever ANY entity in the system changes. Skip
-    // the full updateLights pipeline if no entity this card cares about
-    // actually changed state. State objects are immutable per HA conventions
-    // so `===` is sufficient to detect changes.
-    if (this._isRelevantHassChange(prev, hass)) {
-      this.updateLights();
-    } else {
-      // Even when no controlled entity changed, keep ha-icon refreshing —
-      // icons load lazily from the MDI iconset on initial page open, and
-      // pre-diff the constant traffic of state events kept retrying
-      // `_refreshEntityIcons` until they all rendered. The retry timer also
-      // does this but with 250ms / 500ms / 750ms backoff that's noticeable
-      // on slow loads. This call is idempotent and cheap (no DOM thrash if
-      // every icon is already correct).
-      this._refreshEntityIcons();
-      // Scene entities may live off-canvas; refresh just the relevant row.
-      if ((this._config.show_matching_scenes||this._config.show_save_scene) && this._selectedLights.size) this._refreshGroupPresets();
-    }
+    // History and service targeting always see each state transition
+    // immediately. Only the visual work is coalesced to an animation frame.
+    this._trackExternalChanges(prev,hass);
+    const relevant=this._isRelevantHassChange(prev,hass);
+    this._queueHassVisualUpdate(relevant);
+  }
+
+  _queueHassVisualUpdate(relevant) {
+    this._hassVisualDirty=!!(this._hassVisualDirty||relevant);
+    if(this._hassVisualRaf!=null)return;
+    this._hassVisualRaf=requestAnimationFrame(()=>{
+      this._hassVisualRaf=null;
+      const dirty=this._hassVisualDirty;this._hassVisualDirty=false;
+      if(!this.isConnected)return;
+      if(dirty)this.updateLights(true);
+      else {
+        this._refreshEntityIcons();
+        if((this._config.show_matching_scenes||this._config.show_save_scene)&&this._selectedLights.size)this._refreshGroupPresets();
+      }
+    });
+  }
+
+  _cancelHassVisualUpdate() {
+    if(this._hassVisualRaf!=null)cancelAnimationFrame(this._hassVisualRaf);
+    this._hassVisualRaf=null;this._hassVisualDirty=false;
   }
 
   _isRelevantHassChange(prev, next) {
@@ -2138,6 +2145,14 @@ class SpatialLightColorCard extends HTMLElement {
     for (let i = 0; i < ents.length; i++) {
       if (prev.states[ents[i]] !== next.states[ents[i]]) return true;
     }
+    // Group member state can affect protected dispatch, scene membership and
+    // relative brightness even if that fixture has no separate canvas icon.
+    const watched=new Set(this._config.default_entity?[this._config.default_entity]:[]);
+    for(const id of this._selectedLights||[])watched.add(id);
+    for(const id of [...watched]){
+      for(const child of this._expandGroupMembers(id))watched.add(child);
+    }
+    for(const id of watched)if(prev.states[id]!==next.states[id])return true;
     const ces = this._config.canvas_elements || [];
     for (let i = 0; i < ces.length; i++) {
       const ce = ces[i];
@@ -2286,6 +2301,9 @@ class SpatialLightColorCard extends HTMLElement {
     // For each visible label, pick the best position
     // First pass: collect all visible labels that need positioning
     const visibleLabels = lightInfos.filter(l => l.isVisible && l.labelEl);
+    const layoutKey=JSON.stringify([canvasRect.width,canvasRect.height,lightInfos.map(l=>[l.entityId,l.cx,l.cy,l.r,l.isVisible&&l.labelEl?l.labelEl.textContent:null])]);
+    if(this._labelLayoutKey===layoutKey)return;
+    this._labelLayoutKey=layoutKey;
 
     // Only reset data-pos and offset for labels we're about to reposition.
     // Non-visible labels keep their current position so they don't jump during fade-out.
@@ -3843,6 +3861,7 @@ class SpatialLightColorCard extends HTMLElement {
     // `drawColorWheel` would short-circuit and leave the new canvas empty.
     this._colorWheelLastSize = null;
     this._colorWheelZeroRetries = 0;
+    this._labelLayoutKey=null;
     this._syncDynamicDoors(false);
     this._sharedFieldLastKey=null;
 
@@ -3932,6 +3951,7 @@ class SpatialLightColorCard extends HTMLElement {
     }
     if (this._els.canvas && typeof window !== 'undefined' && 'ResizeObserver' in window) {
       this._canvasObserver = new ResizeObserver(() => {
+        this._repositionLabels();
         // Leading + trailing debounce. The leading call keeps the initial
         // layout flush instant (this observer is what renders walls on first
         // paint); during a continuous window resize the per-frame size
@@ -5961,8 +5981,10 @@ class SpatialLightColorCard extends HTMLElement {
       window.addEventListener('blur', this._boundWindowBlur);
     }
     this._watchFloorplanSource();
+    if(this._hass&&this._els?.canvas)this._queueHassVisualUpdate(true);
   }
   disconnectedCallback() {
+    this._cancelHassVisualUpdate();
     this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
     this._floatingSelectionPointer=null;this._floatingControlDrag=null;
     if(this._sharedFieldRaf!=null){cancelAnimationFrame(this._sharedFieldRaf);this._sharedFieldRaf=null;}
@@ -8371,32 +8393,52 @@ class SpatialLightColorCard extends HTMLElement {
     return this._expandLightMembers(this._config.scene_members?.[id]);
   }
 
-  _getMatchingScenes() {
+  _sceneMembershipCatalog(force=false) {
+    const states=this._hass?.states||{},registry=this._hass?.entities,manual=this._config.scene_members;
+    const old=this._sceneCatalog;
+    if(!force&&old?.states===states&&old.registry===registry&&old.zigbee===this._zigbeeGroups&&old.manual===manual)return old;
+    const hueGroups=new Map(),sceneIds=[],parts=[];
+    // HA state references change on every brightness report. Only topology
+    // and scene metadata determine matching; ignore other light attributes.
+    for(const id in states){
+      const a=states[id]?.attributes||{},reg=registry?.[id];
+      if(id.startsWith('scene.')){
+        sceneIds.push(id);parts.push([id,a.entity_id,a.name,a.friendly_name,states[id].state==='unavailable',reg?.platform,reg?.device_id]);
+      }else if(id.startsWith('light.')){
+        const members=this._knownLightGroupMembers(id);
+        parts.push([id,members,!!a.is_hue_group,a.is_hue_group?reg?.device_id:null,a.is_hue_group?reg?.platform:null]);
+        if(a.is_hue_group&&reg?.platform==='hue'&&reg.device_id){
+          if(!hueGroups.has(reg.device_id))hueGroups.set(reg.device_id,[]);
+          hueGroups.get(reg.device_id).push(id);
+        }
+      }
+    }
+    const signature=JSON.stringify([parts,manual]);
+    if(!force&&old?.signature===signature){
+      old.states=states;old.registry=registry;old.zigbee=this._zigbeeGroups;old.manual=manual;return old;
+    }
+    const scenes=[];
+    for(const id of sceneIds){
+      const st=states[id],members=this._resolveSceneMembers(id,hueGroups);
+      if(!members?.size)continue;
+      const a=st.attributes||{};
+      scenes.push({id,name:a.name||a.friendly_name||id,count:members.size,available:st.state!=='unavailable',members});
+    }
+    const catalog={states,registry,zigbee:this._zigbeeGroups,manual,signature,scenes,selectionKey:null,matches:null};
+    if(!force)this._sceneCatalog=catalog;
+    return catalog;
+  }
+
+  _getMatchingScenes(force=false) {
     if ((!this._config.show_matching_scenes&&!this._config.show_save_scene) || !this._selectedLights.size) return [];
-    const selected = this._selectedSceneLightMembers();
-    if (!selected?.size) return [];
-    const states = this._hass?.states || {};
-    const registry = this._hass?.entities || {};
-    const hueGroups = new Map();
-    // Hue scenes and grouped lights share a virtual room/zone device.
-    for (const [id, st] of Object.entries(states)) {
-      if (!id.startsWith('light.') || !st.attributes?.is_hue_group) continue;
-      const reg = registry[id];
-      if (reg?.platform !== 'hue' || !reg.device_id) continue;
-      if (!hueGroups.has(reg.device_id)) hueGroups.set(reg.device_id, []);
-      hueGroups.get(reg.device_id).push(id);
-    }
-    const matches = [];
-    for (const [id, st] of Object.entries(states)) {
-      if (!id.startsWith('scene.')) continue;
-      const members = this._resolveSceneMembers(id, hueGroups);
-      if (!members?.size || ![...members].every(m => selected.has(m))) continue;
-      const a = st.attributes || {};
-      matches.push({id, name: a.name || a.friendly_name || id, count: members.size,
-        selectedCount: selected.size, exact: members.size === selected.size,
-        available: st.state !== 'unavailable', members});
-    }
-    return matches.sort((a,b) => Number(b.exact)-Number(a.exact) || b.count-a.count || String(a.name).localeCompare(String(b.name)) || a.id.localeCompare(b.id));
+    const selected=this._selectedSceneLightMembers();
+    if(!selected?.size)return [];
+    const catalog=this._sceneMembershipCatalog(force),selectionKey=JSON.stringify([...selected].sort());
+    if(!force&&catalog.selectionKey===selectionKey)return catalog.matches;
+    const matches=catalog.scenes.filter(m=>[...m.members].every(id=>selected.has(id))).map(m=>({...m,selectedCount:selected.size,exact:m.count===selected.size}));
+    matches.sort((a,b)=>Number(b.exact)-Number(a.exact)||b.count-a.count||String(a.name).localeCompare(String(b.name))||a.id.localeCompare(b.id));
+    if(!force){catalog.selectionKey=selectionKey;catalog.matches=matches;}
+    return matches;
   }
 
   _renderMatchingSceneContent() {
@@ -8412,7 +8454,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   async _activateMatchingScene(id) {
     // Revalidate against current membership and selection, never trust stale DOM.
-    const scene = this._getMatchingScenes().find(m => m.id === id && m.available);
+    const scene = this._getMatchingScenes(true).find(m => m.id === id && m.available);
     if (!scene) return false;
     try {
       this._captureUndo('scene', [...scene.members]);
@@ -9978,7 +10020,7 @@ class SpatialLightColorCard extends HTMLElement {
       const start=(y+y0-minY)*stride+x0-minX;
       data.set(temp.subarray(start,start+width),y*width);
     }
-    const mask={x:x0,y:y0,width,height,data};
+    const mask={x:x0,y:y0,width,height,data,key};
     // Byte-bounded cache, rather than 128 full-screen rasters (which
     // could reach 200 MiB at 640px square). Keep more small masks.
     this._sharedFieldMasks.delete(id);
@@ -10028,6 +10070,58 @@ class SpatialLightColorCard extends HTMLElement {
     }
   }
 
+  // Recompose only rows touched by changed lights, retaining canonical
+  // accumulation order. Unlike repeated +/- deltas, this cannot drift.
+  _composeSharedFrame(frame,buffers) {
+    const {cols,rows,cw,ch,walls,sources,version}=frame;
+    const geometryKey=JSON.stringify([cols,rows,cw,ch,version]);
+    const full=!buffers||buffers.geometryKey!==geometryKey;
+    if(full)buffers={geometryKey,cols,rows,sums:new Float32Array(cols*rows*3),pixels:new Uint8ClampedArray(cols*rows*4),entries:new Map()};
+    const {sums,pixels}=buffers,prior=buffers.entries,next=new Map();
+    const left=new Int32Array(rows).fill(cols),right=new Int32Array(rows).fill(-1);
+    let minY=rows,maxY=-1,minX=cols,maxX=-1;
+    const mark=b=>{
+      if(!b?.width||!b.height)return;
+      const l=b.x,r=b.x+b.width-1,t=b.y,end=b.y+b.height-1;
+      minX=Math.min(minX,l);maxX=Math.max(maxX,r);minY=Math.min(minY,t);maxY=Math.max(maxY,end);
+      for(let y=t;y<=end;y++){left[y]=Math.min(left[y],l);right[y]=Math.max(right[y],r);}
+    };
+    if(full)mark({x:0,y:0,width:cols,height:rows});
+    const getMask=s=>this._sharedMask(s.id,s.px,s.py,s.gc,s.length,cols,rows,cw,ch,walls);
+    for(const s of sources){
+      const old=prior.get(s.id),key=JSON.stringify(s);
+      if(old?.key===key){next.set(s.id,old);continue;}
+      const m=getMask(s),bounds={x:m.x,y:m.y,width:m.width,height:m.height};
+      mark(old?.bounds);mark(bounds);
+      next.set(s.id,{key,bounds});
+    }
+    for(const [id,old] of prior)if(!next.has(id))mark(old.bounds);
+    buffers.entries=next;
+    if(maxY<minY)return {buffers,dirty:null};
+    for(let y=minY;y<=maxY;y++)if(right[y]>=left[y])sums.fill(0,3*(y*cols+left[y]),3*(y*cols+right[y]+1));
+    // Do not retain masks separately from the byte-bounded cache.
+    for(const s of sources){
+      const b=next.get(s.id).bounds;
+      if(!b.width||!b.height||b.y>maxY||b.y+b.height<=minY||b.x>maxX||b.x+b.width<=minX)continue;
+      let intersects=false;
+      for(let y=Math.max(b.y,minY);y<=Math.min(b.y+b.height-1,maxY);y++)if(left[y]<b.x+b.width&&right[y]>=b.x){intersects=true;break;}
+      if(!intersects)continue;
+      const {x,y,width,height,data}=getMask(s);
+      const r=SpatialLightColorCard.linearLightChannel(s.rgb.r)*s.strength,g=SpatialLightColorCard.linearLightChannel(s.rgb.g)*s.strength,blue=SpatialLightColorCard.linearLightChannel(s.rgb.b)*s.strength;
+      for(let row=Math.max(y,minY);row<=Math.min(y+height-1,maxY);row++){
+        const l=Math.max(x,left[row]),end=Math.min(x+width-1,right[row]);
+        let k=3*(row*cols+l),i=(row-y)*width+l-x;
+        for(let col=l;col<=end;col++,k+=3,i++){const t=data[i];if(t>0){sums[k]+=r*t;sums[k+1]+=g*t;sums[k+2]+=blue*t;}}
+      }
+    }
+    let pixelsUpdated=0;
+    for(let y=minY;y<=maxY;y++)for(let x=left[y];x<=right[y];x++){
+      const i=y*cols+x,k=i*3;
+      SpatialLightColorCard.writeSharedFieldPixel(pixels,i*4,sums[k],sums[k+1],sums[k+2]);pixelsUpdated++;
+    }
+    return {buffers,dirty:{x:minX,y:minY,width:maxX-minX+1,height:maxY-minY+1,pixelsUpdated}};
+  }
+
   _scheduleSharedLightField() {
     if(this._sharedFieldRaf!=null)return;
     this._sharedFieldRaf=requestAnimationFrame(()=>{
@@ -10057,31 +10151,20 @@ class SpatialLightColorCard extends HTMLElement {
       const strength=gc.intensity*(gc.scale_with_brightness?ratio:1);
       if(strength>0)sources.push({id,gc,px:pos.x*cw/100+gc.offset_x,py:pos.y*ch/100+gc.offset_y,rgb,length,strength});
     }
-    const key=JSON.stringify([cw,ch,this._wallConfigVersion,sources]);
-    if(key===this._sharedFieldLastKey)return;
+    const frame={cols,rows,cw,ch,version:this._wallConfigVersion,walls:this._getEffectiveGlowWalls(),sources};
+    const key=JSON.stringify([cols,rows,cw,ch,frame.version,sources]);
+    if(key===this._sharedFieldLastKey&&this._sharedFieldSurface===surface)return;
     const ctx=surface.getContext('2d');
     if(!ctx)return;
+    const fresh=this._sharedFieldSurface!==surface||surface.width!==cols||surface.height!==rows;
     if(surface.width!==cols)surface.width=cols;
     if(surface.height!==rows)surface.height=rows;
-    // Canvas backing buffers are expensive to recreate during live
-    // color/brightness updates. Reuse them while raster dimensions match.
-    let buffers=this._sharedFieldBuffers;
-    if(!buffers||buffers.cols!==cols||buffers.rows!==rows){
-      buffers={cols,rows,sums:new Float32Array(cols*rows*3),image:ctx.createImageData(cols,rows)};
-      this._sharedFieldBuffers=buffers;
-    }
-    const {sums,image}=buffers,walls=this._getEffectiveGlowWalls();
-    sums.fill(0);
-    for(const {id,gc,px,py,rgb,length,strength} of sources){
-      const mask=this._sharedMask(id,px,py,gc,length,cols,rows,cw,ch,walls);
-      const c=[rgb.r,rgb.g,rgb.b].map(v=>SpatialLightColorCard.linearLightChannel(v)*strength);
-      SpatialLightColorCard.accumulateSharedMask(sums,cols,mask,...c);
-    }
-    for(let i=0;i<cols*rows;i++){
-      const k=i*3;SpatialLightColorCard.writeSharedFieldPixel(image.data,i*4,sums[k],sums[k+1],sums[k+2]);
-    }
-    ctx.putImageData(image,0,0);
-    this._sharedFieldLastKey=key;
+    const result=this._composeSharedFrame(frame,this._sharedFieldBuffers);
+    this._sharedFieldBuffers=result.buffers;
+    const image=new ImageData(result.buffers.pixels,cols,rows);
+    if(fresh)ctx.putImageData(image,0,0);
+    else if(result.dirty){const d=result.dirty;ctx.putImageData(image,0,0,d.x,d.y,d.width,d.height);}
+    this._sharedFieldSurface=surface;this._sharedFieldLastKey=key;
   }
 
   _updateAllGlows() {
@@ -10117,7 +10200,8 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   /** ---------- Light updates ---------- */
-  updateLights() {
+  updateLights(stateOnly=false) {
+    this._cancelHassVisualUpdate();
     const display = this._displaySelection();
     if (!this._hass) return;
     this._syncDynamicDoors();
@@ -10275,7 +10359,9 @@ class SpatialLightColorCard extends HTMLElement {
     // position for 1 frame before the rAF callback would run.
     // updateLights() only toggles classes/styles on existing DOM, so layout
     // is already current and offsetWidth measurements are valid immediately.
-    this._repositionLabels();
+    const selectedKey=JSON.stringify([...this._selectedLights,...display.viaGroup].sort());
+    if(!stateOnly||this._labelSelectionKey!==selectedKey||this._labelLayoutKey==null)this._repositionLabels();
+    this._labelSelectionKey=selectedKey;
   }
 
   /** ---------- Canvas element live updates ---------- */

@@ -150,3 +150,41 @@ test('shared mask cache is byte-bounded even with maximum resolution and many br
   assert.ok(bytes<=32*1024*1024);
   assert.ok(card._sharedFieldMasks.size<28);
 });
+
+test('incremental dirty illumination is identical to fresh composition for color, geometry, removal and wall changes',()=>{
+  const c=Object.create(Card.prototype);c._wallConfigVersion=1;
+  const gc=c._normalizeGlowConfig({enabled:true,shape:'round',width:70,length:70});
+  const source=(id,px,py,rgb={r:250,g:100,b:80})=>({id,px,py,gc,length:70,rgb,strength:.7});
+  const frame={cols:160,rows:100,cw:640,ch:400,version:1,walls:[],sources:[source('a',80,80),source('b',110,90),source('c',560,320)]};
+  let result=c._composeSharedFrame(frame,null);
+  assert.equal(result.dirty.pixelsUpdated,16000);
+  const update=()=>{
+    result=c._composeSharedFrame(frame,result.buffers);
+    const fresh=c._composeSharedFrame(frame,null);
+    assert.deepEqual(result.buffers.pixels,fresh.buffers.pixels);
+    assert.deepEqual(result.buffers.sums,fresh.buffers.sums);
+  };
+  frame.sources[0]={...frame.sources[0],rgb:{r:20,g:180,b:255}};update();
+  assert.ok(result.dirty.pixelsUpdated<1000);
+  assert.equal(c._composeSharedFrame(frame,result.buffers).dirty,null);
+  frame.sources[0]={...frame.sources[0],px:130};update();
+  frame.sources.splice(1,1);update();
+  frame.version=++c._wallConfigVersion;frame.walls=[{x1:20,y1:0,x2:20,y2:100}];update();
+  assert.equal(result.dirty.pixelsUpdated,16000);
+  frame.sources=[];update();assert.ok(result.buffers.pixels.every(v=>v===0));
+});
+test('scene membership cache skips recursive resolution on color-only changes but sees membership and availability changes',()=>{
+  const c=Object.create(Card.prototype);
+  c._config={entities:['light.a','light.b'],show_matching_scenes:true};
+  c._selectedLights=new Set(['light.a']);
+  c._hass={states:{'light.a':{state:'on',attributes:{brightness:50}},'light.b':{state:'on',attributes:{}},'scene.a':{state:'unknown',attributes:{entity_id:['light.a'],friendly_name:'One'}}}};
+  let calls=0;const resolve=c._resolveSceneMembers.bind(c);c._resolveSceneMembers=(...args)=>{calls++;return resolve(...args)};
+  assert.equal(c._getMatchingScenes().length,1);assert.equal(calls,1);
+  c._hass={...c._hass,states:{...c._hass.states,'light.a':{state:'on',attributes:{brightness:90}}}};
+  assert.equal(c._getMatchingScenes().length,1);assert.equal(calls,1);
+  c._hass.states={...c._hass.states,'scene.a':{state:'unavailable',attributes:{entity_id:['light.a'],friendly_name:'One'}}};
+  assert.equal(c._getMatchingScenes()[0].available,false);assert.equal(calls,2);
+  c._hass.states={...c._hass.states,'scene.a':{state:'unknown',attributes:{entity_id:['light.b'],friendly_name:'One'}}};
+  assert.equal(c._getMatchingScenes().length,0);assert.equal(calls,3);
+  assert.equal(c._getMatchingScenes(true).length,0);assert.equal(calls,4);
+});

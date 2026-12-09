@@ -30,11 +30,13 @@ jobs:
       - name: Browser interaction regression tests
         run: node --test tests/browser-regression.cjs
       - name: Record actual card demonstration
+        if: github.event_name == 'workflow_dispatch'
         run: |
           node scripts/record-demo.cjs
           ffmpeg -hide_banner -loglevel error -y -framerate 12 -i demo-frames/%05d.png -vf "scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle" -loop 0 spatial-lights-demo.gif
           ffmpeg -hide_banner -loglevel error -y -framerate 12 -i demo-frames/%05d.png -c:v libx264 -pix_fmt yuv420p -crf 20 spatial-lights-demo.mp4
       - name: Upload actual card demo
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: spatial-lights-demo

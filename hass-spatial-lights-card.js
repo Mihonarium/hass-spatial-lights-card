@@ -4035,13 +4035,17 @@ class SpatialLightColorCard extends HTMLElement {
         }
         .controls-floating .slider-group,
         .controls-below.mobile-compact .slider-group { order: 3; flex: 1 1 100%; min-width: 0; }
+        .controls-below.mobile-compact:not(.has-history):not(.has-power) .presets-row:not(.has-presets),
+        .controls-below.mobile-compact:not(.has-history):not(.has-power) .presets-row .power-separator {
+          display: none;
+        }
         /* Phone: central wheel, full-width sliders, independent preset banks. */
 
         .controls-below.mobile-centered.visible {
           position: relative;
           display: grid;
           grid-template-columns: minmax(0, 1fr) 128px minmax(0, 1fr);
-          grid-template-rows: 128px auto auto;
+          grid-template-rows: 128px auto;
           gap: 16px 12px;
           padding: 20px;
         }
@@ -4176,7 +4180,7 @@ class SpatialLightColorCard extends HTMLElement {
         @container spatial-controls (max-width: 367px) {
           .controls-below.mobile-centered.visible {
             grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-            grid-template-rows: 128px auto auto auto;
+            grid-template-rows: 128px auto auto;
             gap: 12px;
           }
           .controls-below.mobile-centered .color-wheel-mini {
@@ -4191,7 +4195,7 @@ class SpatialLightColorCard extends HTMLElement {
           .controls-below.mobile-centered .slider-group { grid-row: 3; }
           .controls-below.mobile-centered .presets-area { grid-row: 4; }
           .controls-below.mobile-centered:not(.has-history):not(.has-power).visible {
-            grid-template-rows: 128px auto auto;
+            grid-template-rows: 128px auto;
           }
           .controls-below.mobile-centered:not(.has-history):not(.has-power) .slider-group { grid-row: 2; }
           .controls-below.mobile-centered:not(.has-history):not(.has-power) .presets-area { grid-row: 3; }

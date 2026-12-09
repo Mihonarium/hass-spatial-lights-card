@@ -221,3 +221,14 @@ test('scene palette previews use stored states, mark off and unknown, and saniti
   assert.deepEqual(Card.normalizeScenePreviews({'scene.good':['#FF9988','red','<img>','#001122'],'light.bad':['#123456']}),{'scene.good':['#ff9988','#001122']});
   assert.equal(c._sceneStateSwatch({state:'on',hs_color:[120,100]}).rgb[1],255);
 });
+
+test('palette assignment balances colors and retains fixture-specific brightness',()=>{
+  const c=Object.create(Card.prototype);
+  const slots=Array.from({length:10},(_,i)=>({id:'light.'+i,rgb:true,brightness:30+i*15,color:{rgb_color:[1,2,3]}}));
+  slots.push({id:'light.temperature',rgb:false,brightness:100,color:{color_temp_kelvin:2700}});
+  const colors=['#ff0000','#00ff00','#0000ff'];
+  const plan=c._makePalettePlan(slots,colors,()=>.42);
+  assert.equal(plan.length,10);
+  const counts={};for(const p of plan){const k=p.data.rgb_color.join(',');counts[k]=(counts[k]||0)+1;assert.equal(p.data.brightness,slots.find(s=>s.id===p.id).brightness);}
+  assert.equal(Object.keys(counts).length,3);assert.equal(Math.max(...Object.values(counts))-Math.min(...Object.values(counts)),1);
+});

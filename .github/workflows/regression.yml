@@ -29,6 +29,16 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Browser interaction regression tests
         run: node --test tests/browser-regression.cjs
+      - name: Capture scene UI screenshots
+        run: node scripts/scene-ui-preview.cjs ui-previews
+      - name: Upload scene UI screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scene-ui-previews
+          path: ui-previews/*.png
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Record actual card demonstration
         if: github.event_name == 'workflow_dispatch'
         run: |

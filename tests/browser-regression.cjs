@@ -516,3 +516,52 @@ test('scene tiles read stored palettes, distinguish unknown previews and keep sc
   assert.ok(stable.same);assert.ok(stable.focus);assert.ok(Math.abs(stable.scroll-stable.before)<3);
   assert.deepEqual(errors,[]);
 });
+
+test('palette gallery and shuffle preserve individual brightness, off lights and excluded group members',async t=>{
+  const {page,errors}=await fixture(t);
+  await mountCard(page,{entities:['light.a','light.b','light.c','light.group'],positions:{'light.a':{x:20,y:30},'light.b':{x:50,y:30},'light.c':{x:80,y:30},'light.group':{x:20,y:70}},shuffle_colors:true,group_selection_exclusions:['light.protected'],show_save_scene:false,show_matching_scenes:false});
+  await page.evaluate(()=>{
+    const c=window.card,h=c._hass,s={...h.states};
+    s['light.b']={...s['light.b'],attributes:{...s['light.b'].attributes,rgb_color:[80,110,255]}};
+    s['light.protected']={state:'on',attributes:{brightness:180,color_mode:'rgb',rgb_color:[80,255,70],supported_color_modes:['rgb']}};
+    s['light.group']={...s['light.group'],attributes:{...s['light.group'].attributes,entity_id:['light.a','light.b','light.c','light.protected']}};
+    c.hass={...h,states:s};
+  });
+  await light(page,'light.group').click();await selected(page,['light.group']);
+  await page.locator('[data-shuffle-colors]').click();
+  await page.waitForFunction(()=>window.calls.length===2);
+  const shuffled=await page.evaluate(()=>window.calls);
+  assert.deepEqual(shuffled.map(c=>c[2].entity_id).sort(),['light.a','light.b']);
+  assert.equal(shuffled.find(c=>c[2].entity_id==='light.a')[2].brightness,64);
+  assert.equal(shuffled.find(c=>c[2].entity_id==='light.b')[2].brightness,128);
+  await page.locator('[data-open-palettes]').click();
+  const gallery=page.locator('.palette-modal');await gallery.waitFor();
+  assert.equal(await gallery.locator('[data-color-palette]').count(),8);
+  assert.match(await gallery.innerText(),/2 lit color lights/);
+  await gallery.locator('[data-color-palette="aurora"]').click();
+  await gallery.waitFor({state:'detached'});await page.waitForFunction(()=>window.calls.length>=4);
+  const changed=await page.evaluate(()=>window.calls.slice(2));
+  assert.deepEqual(changed.flatMap(c=>[].concat(c[2].entity_id)).sort(),['light.a','light.b']);
+  assert.equal(changed.find(c=>[].concat(c[2].entity_id).includes('light.a'))[2].brightness,64);
+  assert.deepEqual(errors,[]);
+});
+
+test('custom scene preview editor persists real color-picker swatches without changing scene states',async t=>{
+  const {page,errors}=await fixture(t);
+  await page.evaluate(()=>{
+    const e=document.createElement('spatial-light-color-card-editor');e._haElementsLoaded=true;
+    e.setConfig({entities:['light.a'],positions:{},scene_previews:{'scene.vendor':['#ff0099','#1177ff']}});
+    const h=window.makeHass();h.states['scene.vendor']={state:'unknown',attributes:{friendly_name:'Vendor scene'}};
+    e.hass=h;document.querySelector('main').append(e);window.editor=e;
+  });
+  const editor=page.locator('spatial-light-color-card-editor');
+  await editor.locator('#section-presets .section-header').click();
+  await editor.locator('#editScenePreviews').click();
+  const dialog=page.locator('.collection-dialog');await dialog.waitFor();
+  assert.equal(await dialog.locator('[data-preview-color="0:0"]').inputValue(),'#ff0099');
+  await dialog.locator('[data-preview-color="0:0"]').fill('#66bb88');
+  await dialog.locator('#previewApply').click();
+  assert.deepEqual(await page.evaluate(()=>window.configEvents.at(-1).scene_previews),{'scene.vendor':['#66bb88','#1177ff']});
+  assert.equal(await page.evaluate(()=>window.calls.length),0);
+  assert.deepEqual(errors,[]);
+});

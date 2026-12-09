@@ -1093,7 +1093,7 @@ class SpatialLightColorCard extends HTMLElement {
       show_live_colors: config.show_live_colors === true,
       group_presets: this._normalizeGroupPresets(config.group_presets, config.entities),
       show_matching_scenes: config.show_matching_scenes === true || (config.show_matching_scenes == null && config.show_save_scene === true),
-      shuffle_colors: config.shuffle_colors === true,
+      shuffle_colors: config.shuffle_colors !== false,
       scene_members: this._normalizeSceneMembers(config.scene_members),
       scene_previews: SpatialLightColorCard.normalizeScenePreviews(config.scene_previews),
 
@@ -1151,6 +1151,7 @@ class SpatialLightColorCard extends HTMLElement {
     // Clear caches on config change
     this._canvasElementCache = null;
     this._sceneCatalog=null;
+    this._scenePreviewLastScan=0;
     this._customMaskCache = null;
     this._wallMaskCache = null;
     this._alSwitchCache = null;
@@ -3364,7 +3365,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _historyStepTitle(step, verb) {
     if (!step) return verb === 'Undo' ? 'Nothing to undo' : 'Nothing to redo';
-    const kinds = { toggle: 'on/off', color: 'colour', brightness: 'brightness', temperature: 'colour temperature', effect: 'effect', adaptive: 'adaptive lighting', element: 'action', external: 'external change', scene: 'scene', shuffle: 'colour shuffle', combination: 'combination' };
+    const kinds = { toggle: 'on/off', color: 'colour', brightness: 'brightness', temperature: 'colour temperature', effect: 'effect', adaptive: 'adaptive lighting', element: 'action', external: 'external change', scene: 'scene', shuffle: 'colour shuffle', palette: 'colour palette', combination: 'combination' };
     const what = kinds[step.kind] || 'change';
     const count = Object.keys(step.before).filter(id => !step.before[id].group).length;
     const shortcut = verb === 'Undo' ? 'Ctrl+Z' : 'Ctrl+Y';
@@ -4676,6 +4677,11 @@ class SpatialLightColorCard extends HTMLElement {
       .scene-modal-close { width:36px; min-height:36px; padding:0; font-size:22px; background:transparent; border:0; }
       .scene-modal-actions .scene-primary { background:var(--accent-primary); color:var(--surface-primary); border-color:transparent; font-weight:600; }
       .scene-modal-actions button:disabled { opacity:.45; cursor:not-allowed; }
+      .palette-modal { width:min(500px,calc(100vw - 32px)); }
+      .palette-gallery { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+      .palette-gallery .palette-tile { width:100%; min-width:0; padding:7px 7px 10px; border-radius:12px; }
+      .palette-gallery .scene-swatch { height:48px; border-radius:8px; }
+      .palette-gallery .scene-tile-name { font-size:13px; line-height:18px; padding-top:5px; }
       .presets-area {
         display: flex; flex-wrap: wrap; gap: 0; align-items: center; min-width: 0;
         margin-left: -4px; /* Align visual preset circles with slider left edge */
@@ -6016,7 +6022,7 @@ class SpatialLightColorCard extends HTMLElement {
   }
   disconnectedCallback() {
     this._closeSceneDialog();
-    if(this._scenePreviewRaf!=null)cancelAnimationFrame(this._scenePreviewRaf);this._scenePreviewRaf=null;
+    if(this._scenePreviewRaf!=null)cancelAnimationFrame(this._scenePreviewRaf);this._scenePreviewRaf=null;this._scenePreviewLastScan=0;
     this._cancelHassVisualUpdate();
     this._disposeSharedBackend();
     this._floatingControlObserver?.disconnect();this._floatingControlObserver=null;
@@ -6297,6 +6303,7 @@ class SpatialLightColorCard extends HTMLElement {
         if (button.dataset.groupPreset !== undefined) this._applySceneTile('preset:'+button.dataset.groupPreset,()=>this._applyGroupPreset(Number(button.dataset.groupPreset)));
         else if (button.dataset.matchingScene) this._applySceneTile('scene:'+button.dataset.matchingScene,()=>this._activateMatchingScene(button.dataset.matchingScene));
         else if (button.hasAttribute('data-shuffle-colors')) this._shuffleSelectedColors();
+        else if(button.hasAttribute('data-open-palettes'))this._openColorPalettes();
         else if(button.hasAttribute('data-save-light-scene'))this._saveSelectionScene();
         else if(button.dataset.selectionScript!==undefined)this._runSelectionScript(Number(button.dataset.selectionScript));
       });
@@ -8589,7 +8596,7 @@ class SpatialLightColorCard extends HTMLElement {
     }
     const cache=this._scenePreviewCache,inFlight=this._scenePreviewInFlight,rail=this.shadowRoot?.querySelector('.scene-rail');
     if(!rail||!rail.clientWidth)return;
-    const rect=rail.getBoundingClientRect(),now=Date.now();
+    const rect=rail.getBoundingClientRect(),now=Date.now();this._scenePreviewLastScan=now;
     for(const tile of rail.querySelectorAll('[data-matching-scene]')){
       if(inFlight.size>=3)break;
       const b=tile.getBoundingClientRect();
@@ -8666,8 +8673,13 @@ class SpatialLightColorCard extends HTMLElement {
   _getShuffleSlots() {
     if (!this._config.shuffle_colors) return [];
     const slots = [];
-    for (const id of this._getControlledEntities()) {
-      if (!id.startsWith('light.') || this._knownLightGroupMembers(id) !== null) continue;
+    const ids=new Set();
+    for(const root of this._getControlledEntities()){
+      if(!root.startsWith('light.'))continue;
+      const leaves=this._expandLightMembers([root]);
+      if(leaves)for(const id of leaves)ids.add(id);
+    }
+    for (const id of ids) {
       const st = this._hass?.states?.[id];
       if (st?.state !== 'on') continue;
       const a = st.attributes || {};
@@ -8732,31 +8744,104 @@ class SpatialLightColorCard extends HTMLElement {
     });
   }
 
+  static get COLOR_PALETTES() {
+    return [
+      {id:'golden-hour',name:'Golden hour',colors:['#ffb05e','#ffd6a0','#f0804f','#ffe1b5','#dc754e']},
+      {id:'rose-dusk',name:'Rose dusk',colors:['#e991af','#db688a','#fab99d','#b27bd5','#f6ced8']},
+      {id:'ocean',name:'Ocean',colors:['#4ba5ea','#36b6d5','#6bd9dc','#748fe7','#a3e3e4']},
+      {id:'aurora',name:'Aurora',colors:['#45d6b5','#9b82ed','#70b9ed','#77d6a1','#bf9bea']},
+      {id:'candlelight',name:'Candlelight',colors:['#ffb16b','#ffc989','#ffe0a7','#f4ab5b','#ffe9ca']},
+      {id:'lavender',name:'Lavender sky',colors:['#ad95eb','#e4b6ed','#8a94e4','#c0a4f1','#efc8cb']},
+      {id:'forest',name:'Forest',colors:['#89c99a','#b0d3a1','#5bb3a2','#d7dbac','#64af7a']},
+      {id:'blue-hour',name:'Blue hour',colors:['#7898ee','#7185d5','#9eb9f3','#9b91e3','#b9c9ec']}
+    ];
+  }
+
+  _makePalettePlan(slots,colors,random=Math.random) {
+    const eligible=slots.filter(s=>s.rgb),palette=[...new Set(colors.filter(c=>/^#[0-9a-f]{6}$/i.test(c)).map(c=>c.toLowerCase()))].map(c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)));
+    if(!eligible.length||!palette.length)return [];
+    // Balanced sampling, not independent random picks: every full cycle
+    // uses each color once. Randomize the order for the physical fixtures.
+    const assigned=[];
+    while(assigned.length<eligible.length){
+      const bag=palette.slice();
+      for(let i=bag.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[bag[i],bag[j]]=[bag[j],bag[i]];}
+      assigned.push(...bag);
+    }
+    assigned.length=eligible.length;
+    const same=(s,rgb)=>JSON.stringify(s.color?.rgb_color)===JSON.stringify(rgb);
+    if(eligible.every((s,i)=>same(s,assigned[i]))&&palette.length>1){
+      if(eligible.length===1)assigned[0]=palette.find(rgb=>!same(eligible[0],rgb))||assigned[0];
+      else outer:for(let i=0;i<assigned.length;i++)for(let j=i+1;j<assigned.length;j++)if(JSON.stringify(assigned[i])!==JSON.stringify(assigned[j])){
+        [assigned[i],assigned[j]]=[assigned[j],assigned[i]];break outer;
+      }
+    }
+    return eligible.flatMap((s,i)=>same(s,assigned[i])?[]:[{id:s.id,data:{rgb_color:assigned[i],...(s.brightness===null?{}:{brightness:s.brightness})}}]);
+  }
+
   _renderShuffleContent() {
-    if (!this._config.shuffle_colors || !this._canShuffleSelectedColors()) return '';
-    return '<button type="button" class="scene-tool shuffle-color-button" data-shuffle-colors '+(this._colorShuffleBusy?'disabled':'')+' title="Redistribute current colors among selected, lit, compatible lights; keep brightness and power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3c5 0 7 10 12 10h3M17 13l4 4-4 4M3 17h3c2 0 3-2 4-4M14 9c1-1 2-2 4-2h3M17 3l4 4-4 4"/></svg><span>Shuffle</span></button>';
+    if(!this._config.shuffle_colors||!this._selectedLights.size)return '';
+    const slots=this._getShuffleSlots(),canShuffle=this._canShuffleSelectedColors(slots),canPalette=slots.filter(s=>s.rgb).length>=2;
+    if(slots.length<2)return '';
+    const shuffleTitle=canShuffle?'Redistribute existing colors among selected lights without changing power or brightness':'Select at least two lit lights with different compatible colors';
+    const shuffle='<button type="button" class="scene-tool shuffle-color-button" data-shuffle-colors '+(this._colorShuffleBusy||!canShuffle?'disabled ':'')+'title="'+shuffleTitle+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3c5 0 7 10 12 10h3M17 13l4 4-4 4M3 17h3c2 0 3-2 4-4M14 9c1-1 2-2 4-2h3M17 3l4 4-4 4"/></svg><span>Shuffle</span></button>';
+    const palettes=canPalette?'<button type="button" class="scene-tool" data-open-palettes '+(this._colorShuffleBusy?'disabled ':'')+'title="Apply a coordinated color palette to selected, lit color lights"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="4"/><circle cx="16" cy="8" r="4"/><circle cx="12" cy="15" r="4"/></svg><span>Palettes</span></button>':'';
+    return shuffle+palettes;
+  }
+
+  async _applyColorPlan(plan,kind,label) {
+    if(this._colorShuffleBusy||!plan.length)return false;
+    this._colorShuffleBusy=true;this._refreshGroupPresets();
+    try{
+      this._captureUndo(kind,plan.map(p=>p.id));
+      // Combine identical payloads, but never send group commands with
+      // a palette assignment: each explicitly verified leaf is targeted.
+      const batches=new Map();
+      for(const {id,data} of plan){
+        const key=JSON.stringify(data);if(!batches.has(key))batches.set(key,{data,ids:[]});batches.get(key).ids.push(id);
+      }
+      const results=await Promise.allSettled([...batches.values()].map(async ({data,ids})=>this._svc('light','turn_on',{entity_id:ids.length===1?ids[0]:ids,...data})));
+      if(results.some(r=>r.status==='rejected')){
+        const message=label+' could not be fully applied.';
+        this._announce(message);
+        if(typeof this.dispatchEvent==='function')this.dispatchEvent(new CustomEvent('hass-notification',{detail:{message},bubbles:true,composed:true}));
+        return false;
+      }
+      this._announceApplied(label,plan.map(p=>p.id));return true;
+    }finally{this._colorShuffleBusy=false;this._refreshGroupPresets();}
   }
 
   async _shuffleSelectedColors() {
-    if (this._colorShuffleBusy) return false;
-    const plan = this._makeColorShufflePlan(this._getShuffleSlots());
-    if (!plan.length) return false;
-    this._colorShuffleBusy = true;
-    this._refreshGroupPresets();
-    try {
-      this._captureUndo('shuffle',plan.map(p=>p.id));
-      const results = await Promise.allSettled(plan.map(async ({id,data}) => this._svc('light','turn_on',{entity_id:id,...data})));
-      if (results.some(r => r.status === 'rejected')) {
-        this._announce('Color shuffle partially or completely failed');
-        console.warn('[spatial-light-card] color shuffle failed',results.filter(r => r.status === 'rejected'));
-        return false;
-      }
-      this._announceApplied('Shuffled colors',plan.map(p=>p.id));
-      return true;
-    } finally {
-      this._colorShuffleBusy = false;
-      this._refreshGroupPresets();
-    }
+    if(this._colorShuffleBusy)return false;
+    return this._applyColorPlan(this._makeColorShufflePlan(this._getShuffleSlots()),'shuffle','Shuffled colors');
+  }
+
+  _openColorPalettes() {
+    if(this.shadowRoot?.querySelector('.scene-modal[open]')||this._colorShuffleBusy||!this._config.shuffle_colors||!this._selectedLights.size)return;
+    const slots=this._getShuffleSlots().filter(s=>s.rgb);
+    if(slots.length<2)return;
+    const selection=JSON.stringify([...this._selectedLights].sort());
+    const palettes=SpatialLightColorCard.COLOR_PALETTES;
+    const dialog=document.createElement('dialog');dialog.className='scene-modal palette-modal';dialog.setAttribute('aria-labelledby','scenePaletteTitle');
+    dialog.innerHTML='<div class="scene-modal-form"><div class="scene-modal-heading"><h3 id="scenePaletteTitle">Color palettes</h3><button type="button" class="scene-modal-close" aria-label="Close">×</button></div>'+
+      '<p>Give <strong>'+slots.length+' lit color lights</strong> a coordinated look. Brightness and off lights stay unchanged. Tap a palette to apply it, then use Shuffle to rearrange its colors.</p>'+
+      '<div class="palette-gallery">'+palettes.map(p=>{
+        const palette=p.colors.map(c=>({kind:'color',count:1,rgb:[1,3,5].map(i=>parseInt(c.slice(i,i+2),16))}));
+        return '<button type="button" class="scene-tile palette-tile" data-color-palette="'+p.id+'">'+this._scenePaletteHtml(palette,'Color palette')+'<span class="scene-tile-name">'+this._escapeHtml(p.name)+'</span></button>';
+      }).join('')+'</div></div>';
+    this.shadowRoot.append(dialog);
+    dialog.querySelector('.scene-modal-close').onclick=()=>dialog.close();
+    dialog.addEventListener('keydown',e=>e.stopPropagation());
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    dialog.querySelectorAll('[data-color-palette]').forEach(b=>b.onclick=()=>{
+      const palette=palettes.find(p=>p.id===b.dataset.colorPalette);
+      dialog.close();
+      if(!palette||selection!==JSON.stringify([...this._selectedLights].sort()))return;
+      const eligible=this._getShuffleSlots().filter(s=>s.rgb);
+      if(eligible.length<2)return;
+      this._applyColorPlan(this._makePalettePlan(eligible,palette.colors),'palette',palette.name);
+    });
+    try{dialog.showModal();}catch(_){dialog.remove();}
   }
 
 
@@ -8914,7 +8999,7 @@ class SpatialLightColorCard extends HTMLElement {
     area.querySelector('.scene-strip-title').textContent=tiles?'Scenes':save?'Scenes':'Colors';
     toolbar.hidden=!tools;
     area.hidden=!tiles&&!tools&&!buttons;
-    if(!area.hidden&&tiles)this._scheduleScenePreviews();
+    if(!area.hidden&&tiles&&(changed||!this._scenePreviewLastScan||Date.now()-this._scenePreviewLastScan>60000))this._scheduleScenePreviews();
   }
 
   async _applyGroupPreset(index) {
@@ -11122,7 +11207,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.show_live_colors) yamlLines.push(`show_live_colors: true`);
     if (this._config.group_presets.length) yamlLines.push('group_presets: ' + JSON.stringify(this._config.group_presets));
     if (this._config.show_matching_scenes) yamlLines.push('show_matching_scenes: true');
-    if (this._config.shuffle_colors) yamlLines.push('shuffle_colors: true');
+    if (!this._config.shuffle_colors) yamlLines.push('shuffle_colors: false');
     if (Object.keys(this._config.scene_members).length) yamlLines.push('scene_members: ' + JSON.stringify(this._config.scene_members));
     if (Object.keys(this._config.scene_previews||{}).length) yamlLines.push('scene_previews: ' + JSON.stringify(this._config.scene_previews));
 
@@ -11712,6 +11797,10 @@ class SpatialLightColorCardEditor extends HTMLElement {
       .collection-block { border:1px solid var(--divider-color,#ddd); border-radius:8px; padding:12px; display:flex; flex-direction:column; gap:8px; }
       .collection-member { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 0; }
       .collection-member small { color:var(--secondary-text-color,#666); flex:1; overflow-wrap:anywhere; }
+      .preview-color-row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+      .preview-color-item { display:flex; gap:0; align-items:center; border-radius:8px; overflow:hidden; border:1px solid var(--divider-color,#aaa); }
+      .preview-color-item input[type=color] { width:38px; height:38px; padding:2px; border:0; cursor:pointer; }
+      .preview-color-item button { padding:6px 8px; border:0; border-radius:0; }
       .combination-member { display:flex; flex-direction:column; align-items:stretch; border-top:1px solid var(--divider-color,#ddd); }
       .collection-dialog textarea { width:100%; min-width:0; background:var(--secondary-background-color,#eee); color:inherit; border:1px solid var(--divider-color,#aaa); padding:7px; border-radius:5px; font:inherit; }
       .geometry-setup-progress { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 12px; border-bottom:1px solid var(--divider-color,#ddd); }
@@ -13015,10 +13104,11 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <ha-switch id="cfgMatchingScenes"></ha-switch>
             </div>
             <div class="option-row"><div><div class="label">Save scenes from selection</div><div class="sublabel">Show “Save scene” when lights are selected. Creates a persistent scene containing their current states. Requires Home Assistant scene editing permission.</div></div><ha-switch id="cfgSaveScene"></ha-switch></div>
+            <div class="input-row"><button type="button" class="add-ce-btn" id="editScenePreviews">Custom scene previews (${Object.keys(config.scene_previews||{}).length})</button><div class="sublabel">Set color swatches for Hue or other scenes whose palette is not exposed by Home Assistant.</div></div>
             <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="scene_members">Custom scene membership (${Object.keys(config.scene_members||{}).length})</button><div class="sublabel">For scenes whose integration does not expose their member lights.</div></div>
             <div class="input-row"><button type="button" class="add-ce-btn" data-edit-collection="group_presets">Lighting combinations (${Array.isArray(config.group_presets)?config.group_presets.length:0})</button><div class="sublabel">Edit card-specific combinations or capture current light states. For persistent HA scenes, use Save scene on the card.</div></div>
             <div class="option-row">
-              <div><div class="label">Shuffle colors</div><div class="sublabel">Redistribute existing colors among compatible selected lights</div></div>
+              <div><div class="label">Shuffle &amp; color palettes</div><div class="sublabel">Rearrange existing colors or choose a coordinated palette for selected, lit lights. Power and brightness are retained.</div></div>
               <ha-switch id="cfgShuffleColors"></ha-switch>
             </div>
             <div class="input-row">
@@ -13516,7 +13606,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgIconOnly: c.icon_only_mode || false,
       cfgLiveColors: c.show_live_colors || false,
       cfgMatchingScenes: c.show_matching_scenes === true || (c.show_matching_scenes == null && c.show_save_scene === true),
-      cfgShuffleColors: c.shuffle_colors === true,
+      cfgShuffleColors: c.shuffle_colors !== false,
       cfgAdaptiveEnabled: c.adaptive_lighting === true || !!(c.adaptive_lighting && typeof c.adaptive_lighting === 'object' && c.adaptive_lighting.enabled === true),
       cfgAdaptiveTurnOn: !!(c.adaptive_lighting && typeof c.adaptive_lighting === 'object' && c.adaptive_lighting.turn_on_lights),
       cfgAdaptiveBrightness:alObj.adapt_brightness!==false,
@@ -14139,6 +14229,35 @@ class SpatialLightColorCardEditor extends HTMLElement {
     return points;
   }
 
+  _editScenePreviews() {
+    const root=this.shadowRoot,C=SpatialLightColorCard,esc=v=>this._esc(v??'');
+    if(root.querySelector('dialog[open]'))return;
+    const draft=Object.entries(C.normalizeScenePreviews(this._config.scene_previews)).map(([scene,colors])=>({scene,colors:[...colors]}));
+    const dialog=document.createElement('dialog');dialog.className='setup-dialog collection-dialog';dialog.setAttribute('aria-label','Custom scene previews');
+    dialog.innerHTML='<div class="setup-top"><strong>Custom scene previews</strong><button type="button" data-close-preview aria-label="Close">×</button></div><p class="setup-description">These colors are a visual hint only. They never alter the scene itself. Useful for Hue and other integrations that do not publish their saved palette.</p><datalist id="previewScenes">'+Object.keys(this._hass?.states||{}).filter(id=>id.startsWith('scene.')).map(id=>'<option value="'+esc(id)+'">').join('')+'</datalist><div class="setup-fields" id="previewRows"></div><p class="setup-message" role="status" id="previewError"></p><div class="setup-bottom"><button type="button" data-close-preview>Cancel</button><button type="button" class="setup-primary" id="previewApply">Apply</button></div>';
+    root.append(dialog);
+    const rows=dialog.querySelector('#previewRows'),error=dialog.querySelector('#previewError');
+    const render=()=>{
+      rows.innerHTML=draft.map((p,i)=>'<div class="collection-block"><div class="setup-top"><strong>Scene preview</strong><button type="button" data-remove-preview="'+i+'">Remove</button></div><label>Scene<input data-preview-scene="'+i+'" list="previewScenes" value="'+esc(p.scene)+'" placeholder="scene.movie_night"></label><div class="preview-color-row">'+p.colors.map((c,j)=>'<div class="preview-color-item"><input type="color" data-preview-color="'+i+':'+j+'" value="'+esc(c)+'" aria-label="Swatch '+(j+1)+'"><button type="button" data-remove-color="'+i+':'+j+'" aria-label="Remove swatch '+(j+1)+'">×</button></div>').join('')+'<button type="button" data-add-preview-color="'+i+'" '+(p.colors.length>=12?'disabled':'')+'>+ Color</button></div></div>').join('')+'<button type="button" id="addScenePreview">+ Add scene preview</button>';
+      rows.querySelector('#addScenePreview').onclick=()=>{draft.push({scene:'',colors:['#ffb05e','#8b6cff']});render();};
+      rows.querySelectorAll('[data-preview-scene]').forEach(el=>el.oninput=()=>draft[Number(el.dataset.previewScene)].scene=el.value);
+      rows.querySelectorAll('[data-preview-color]').forEach(el=>el.oninput=()=>{const [i,j]=el.dataset.previewColor.split(':').map(Number);draft[i].colors[j]=el.value;});
+      rows.querySelectorAll('[data-remove-preview]').forEach(el=>el.onclick=()=>{draft.splice(Number(el.dataset.removePreview),1);render();});
+      rows.querySelectorAll('[data-remove-color]').forEach(el=>el.onclick=()=>{const [i,j]=el.dataset.removeColor.split(':').map(Number);draft[i].colors.splice(j,1);render();});
+      rows.querySelectorAll('[data-add-preview-color]').forEach(el=>el.onclick=()=>{const p=draft[Number(el.dataset.addPreviewColor)];if(p.colors.length<12){p.colors.push('#ffffff');render();}});
+    };
+    dialog.querySelector('#previewApply').onclick=()=>{
+      const raw=Object.fromEntries(draft.map(p=>[p.scene.trim(),p.colors]));
+      const clean=C.normalizeScenePreviews(raw);
+      if(Object.keys(clean).length!==draft.length){error.textContent='Choose a different valid scene entity and at least one color for each preview.';return;}
+      if(Object.keys(clean).length)this._config.scene_previews=clean;else delete this._config.scene_previews;
+      dialog.close();this._fireConfigChanged();this._render();
+    };
+    dialog.querySelectorAll('[data-close-preview]').forEach(b=>b.onclick=()=>dialog.close());
+    dialog.addEventListener('keydown',e=>e.stopPropagation());dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    render();dialog.showModal();
+  }
+
   _editAdvancedCollection(key) {
     const C=SpatialLightColorCard,root=this.shadowRoot,esc=v=>this._esc(v??'');
     if(root.querySelector('dialog[open]'))return;
@@ -14260,6 +14379,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     root.getElementById('quickPlaceLights')?.addEventListener('click',()=>this._openGeometryEditor('place'));
     root.getElementById('quickEditPlan')?.addEventListener('click',()=>this._openGeometryEditor());
     root.querySelectorAll('[data-edit-collection]').forEach(b=>b.onclick=()=>this._editAdvancedCollection(b.dataset.editCollection));
+    root.getElementById('editScenePreviews')?.addEventListener('click',()=>this._editScenePreviews());
     root.getElementById('openGeometryEditor')?.addEventListener('click',()=>this._openGeometryEditor());
 
     const search=root.getElementById('settingsSearch');

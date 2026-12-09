@@ -25,6 +25,7 @@ class SpatialLightColorCard extends HTMLElement {
     this._dragState = null;             // { entity, startX, startY, initialLeft, initialTop, rect, moved }
     this._selectionBox = null;          // HTMLElement for rubberband selection (created lazily on drag)
     this._selectionStart = null;        // { x, y, clientX, clientY } — armed on empty-canvas pointerdown
+    this._holdLassoArmed = false;        // one-gesture override of rectangle selection
     this._selectionPointerId = null;    // pointer that armed the rubber-band
     this._selectionModeAdditive = false;
     this._selectionBase = null;
@@ -919,7 +920,7 @@ class SpatialLightColorCard extends HTMLElement {
       // page and pinch zooms; rubber-band selection needs a deliberate
       // horizontal-ish drag. Set false to restore gesture-exclusive canvas.
       canvas_touch_scroll: config.canvas_touch_scroll !== false,
-      selection_shape: config.selection_shape === 'lasso' ? 'lasso' : 'rectangle',
+      selection_shape: ['lasso','hold_lasso'].includes(config.selection_shape) ? config.selection_shape : 'rectangle',
       tap_room_to_select: config.tap_room_to_select === true,
       selection_zones: SpatialLightColorCard.normalizeSelectionZones(config.selection_zones),
       group_selection_exclusions: Array.isArray(config.group_selection_exclusions) ? config.group_selection_exclusions.filter(id => typeof id === 'string') : [],
@@ -6333,6 +6334,13 @@ class SpatialLightColorCard extends HTMLElement {
     // Right-click (2) and middle-click (1) should not start drags or long-press
     // timers — `_handleCanvasContextMenu` handles right-click separately.
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // A second finger must not turn an armed hold into another selection.
+    // Leave the multi-touch gesture to the browser.
+    if (this._config.selection_shape==='hold_lasso' && this._selectionStart &&
+        this._selectionPointerId!==e.pointerId) {
+      this._cancelActiveInteractions();
+      return;
+    }
     if(this._floorplanSource&&(this._editPositionsMode||!this._lockPositions))return;
     if(e.target.closest?.('.controls-floating'))return;
     if(this._els.controlsFloating&&this._config.floating_controls_hide_during_selection&&
@@ -6510,33 +6518,44 @@ class SpatialLightColorCard extends HTMLElement {
         clientY: e.clientY,
       };
       this._selectionPointerId = e.pointerId;
+      this._holdLassoArmed=false;
       this._lassoPoints = this._config.selection_shape==='lasso'&&!this._editPositionsMode ? [{x:this._selectionStart.x,y:this._selectionStart.y}] : null;
       this._selectionModeAdditive = e.shiftKey || e.ctrlKey || e.metaKey;
       this._selectionBase = this._selectionModeAdditive ? new Set(this._selectedLights) : null;
 
       // Touch: fresh gesture, no ownership decision yet.
       this._selectionTouchClaim = null;
-      // Holding still briefly claims the marquee outright — the escape hatch
-      // for box drags that START straight down (which the move-direction
-      // arbitration would otherwise hand to the scroller).
-      if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      // A stationary hold claims the marquee before movement. In hybrid
+      // mode it switches this gesture only to lasso; the next drag is a box.
+      const hybrid=this._config.selection_shape==='hold_lasso'&&this._lockPositions&&!this._editPositionsMode;
+      if (e.pointerType === 'touch' || e.pointerType === 'pen' || hybrid) {
         if (this._selectionHoldTimer) clearTimeout(this._selectionHoldTimer);
+        const pointerId=e.pointerId;
         this._selectionHoldTimer = setTimeout(() => {
           this._selectionHoldTimer = null;
-          if (!this._selectionStart || this._selectionPointerId == null) return;
-          this._selectionTouchClaim = 'select';
-          if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(15);
-          // Materialize the box right away as the "selection mode" cue.
-          if (!this._selectionBox) {
-            this._selectionBox = this._makeSelectionOverlay();
-            if (!this._selectionModeAdditive && this._selectedLights.size > 0) {
-              this._selectedLights.clear();
-              this.updateLights();
-            }
-          }
+          this._activateSelectionHold(pointerId);
         }, 300);
       }
     }
+  }
+
+  _activateSelectionHold(pointerId) {
+    if(!this._selectionStart||this._selectionPointerId!==pointerId||
+       this._selectionTouchClaim==='scroll'||this._selectionBox)return false;
+    this._selectionTouchClaim='select';
+    const hybrid=this._config.selection_shape==='hold_lasso'&&this._lockPositions&&!this._editPositionsMode;
+    if(hybrid){
+      this._holdLassoArmed=true;
+      this._lassoPoints=[{x:this._selectionStart.x,y:this._selectionStart.y}];
+    }
+    if(typeof navigator!=='undefined'&&navigator.vibrate)navigator.vibrate(15);
+    this._selectionBox=this._makeSelectionOverlay();
+    // In hybrid mode an accidental hold without drawing should be a no-op.
+    // Preserve the prior selection until the user actually encloses lights.
+    if(!hybrid&&!this._selectionModeAdditive&&this._selectedLights.size){
+      this._selectedLights.clear();this.updateLights();
+    }
+    return true;
   }
 
   _onPointerMove(e) {
@@ -6608,7 +6627,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._selectionHoldTimer && this._selectionStart && e.pointerId === this._selectionPointerId) {
       const dxh = e.clientX - this._selectionStart.clientX;
       const dyh = e.clientY - this._selectionStart.clientY;
-      if (Math.hypot(dxh, dyh) > 10) {
+      if (Math.hypot(dxh, dyh) > (this._config.selection_shape==='hold_lasso'?5:10)) {
         clearTimeout(this._selectionHoldTimer);
         this._selectionHoldTimer = null;
       }
@@ -6624,6 +6643,7 @@ class SpatialLightColorCard extends HTMLElement {
       const dx = e.clientX - this._selectionStart.clientX;
       const dy = e.clientY - this._selectionStart.clientY;
       if (Math.hypot(dx, dy) > 5) {
+        if(this._selectionHoldTimer){clearTimeout(this._selectionHoldTimer);this._selectionHoldTimer=null;}
         this._selectionBox = this._makeSelectionOverlay();
         if (!this._selectionModeAdditive && this._selectedLights.size > 0) {
           this._selectedLights.clear();
@@ -6641,7 +6661,10 @@ class SpatialLightColorCard extends HTMLElement {
       const top = Math.min(this._selectionStart.y, y);
       const width = Math.abs(x - this._selectionStart.x);
       const height = Math.abs(y - this._selectionStart.y);
-      if(this._lassoPoints)this._recordLassoPoint(x,y);
+      if(this._lassoPoints){
+        if(!this._holdLassoArmed||this._lassoPoints.length>1||Math.hypot(x-this._selectionStart.x,y-this._selectionStart.y)>5)
+          this._recordLassoPoint(x,y);
+      }
       else Object.assign(this._selectionBox.style, {
         left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`,
       });
@@ -6751,6 +6774,7 @@ class SpatialLightColorCard extends HTMLElement {
       }
       this._selectionStart = null;
       this._lassoPoints = null;
+      this._holdLassoArmed=false;
       this._selectionPointerId = null;
       this._selectionBase = null;
       this._selectionModeAdditive = false;
@@ -6879,6 +6903,10 @@ class SpatialLightColorCard extends HTMLElement {
    */
   _handleCanvasTouchMove(e) {
     if (!this._selectionStart) return;
+    if(this._config.selection_shape==='hold_lasso'&&e.touches.length>1){
+      this._cancelActiveInteractions();
+      return;
+    }
     if (this._selectionTouchClaim === 'scroll') return;
     if (this._selectionTouchClaim === 'select') {
       e.preventDefault();
@@ -6886,6 +6914,12 @@ class SpatialLightColorCard extends HTMLElement {
     }
     const touchScrollActive = this._config.canvas_touch_scroll && this._lockPositions && !this._editPositionsMode;
     if (!touchScrollActive) {
+      if(this._config.selection_shape==='hold_lasso'&&this._selectionHoldTimer){
+        const t=e.touches[0];
+        if(t&&Math.hypot(t.clientX-this._selectionStart.clientX,t.clientY-this._selectionStart.clientY)>5){
+          clearTimeout(this._selectionHoldTimer);this._selectionHoldTimer=null;
+        }
+      }
       this._selectionTouchClaim = 'select';
       e.preventDefault();
       return;
@@ -6975,6 +7009,7 @@ class SpatialLightColorCard extends HTMLElement {
     }
     this._selectionStart = null;
     this._lassoPoints = null;
+    this._holdLassoArmed=false;
     this._selectionPointerId = null;
     this._selectionBase = null;
     this._selectionModeAdditive = false;
@@ -7081,7 +7116,8 @@ class SpatialLightColorCard extends HTMLElement {
     box.className='selection-box';
     if(this._lassoPoints){
       box.classList.add('lasso-selection');
-      box.innerHTML='<svg width="100%" height="100%" aria-hidden="true"><polygon fill="color-mix(in srgb, var(--accent-primary) 12%, transparent)" stroke="var(--accent-primary)" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+      box.innerHTML='<svg width="100%" height="100%" aria-hidden="true"><polygon fill="color-mix(in srgb, var(--accent-primary) 12%, transparent)" stroke="var(--accent-primary)" stroke-width="1.5" stroke-linejoin="round"/>'+
+        (this._holdLassoArmed?'<circle class="lasso-ready" cx="'+this._selectionStart.x+'" cy="'+this._selectionStart.y+'" r="9" fill="none" stroke="var(--accent-primary)" stroke-width="2" stroke-dasharray="3 2"/>':'')+'</svg>';
       Object.assign(box.style,{left:'0',top:'0',width:'100%',height:'100%'});
     }else Object.assign(box.style,{left:this._selectionStart.x+'px',top:this._selectionStart.y+'px',width:'0px',height:'0px'});
     this._els.canvas.appendChild(box);
@@ -7096,6 +7132,7 @@ class SpatialLightColorCard extends HTMLElement {
     if(x===last.x&&y===last.y)return;
     if(points.length>=2048)this._lassoPoints=points.filter((_,i)=>i%2===0);
     this._lassoPoints.push({x,y});
+    this._selectionBox?.querySelector('.lasso-ready')?.remove();
     const poly=this._selectionBox?.querySelector('polygon');
     if(poly)poly.setAttribute('points',this._lassoPoints.map(p=>p.x+','+p.y).join(' '));
   }
@@ -7103,6 +7140,7 @@ class SpatialLightColorCard extends HTMLElement {
   _applyMarqueeSelection(rect) {
     if(this._lassoPoints){
       const points=this._lassoPoints;
+      if(this._holdLassoArmed&&points.length<3)return;
       this._selectLightsWhere((x,y)=>SpatialLightColorCard.pointInSelectionPolygon(x,y,points));
     }else if(rect)this._selectLightsInBox(rect.left,rect.top,rect.width,rect.height);
   }
@@ -9831,7 +9869,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.group_diamond === false) yamlLines.push('group_diamond: false');
     if (this._config.light_single_tap) yamlLines.push('light_single_tap: true');
     if (this._config.canvas_touch_scroll === false) yamlLines.push('canvas_touch_scroll: false');
-    if (this._config.selection_shape==='lasso') yamlLines.push('selection_shape: lasso');
+    if (['lasso','hold_lasso'].includes(this._config.selection_shape)) yamlLines.push('selection_shape: '+this._config.selection_shape);
     if (this._config.tap_room_to_select) yamlLines.push('tap_room_to_select: true');
     if (this._config.selection_zones.length) yamlLines.push('selection_zones: '+JSON.stringify(this._config.selection_zones));
     if (this._config.group_selection_exclusions.length) yamlLines.push('group_selection_exclusions: '+JSON.stringify(this._config.group_selection_exclusions));
@@ -11440,7 +11478,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
             </div>
             <div class="input-row">
               <label for="cfgSelectionShape">Drag selection shape</label>
-              <select id="cfgSelectionShape"><option value="rectangle">Rectangle (default)</option><option value="lasso">Freehand lasso</option></select>
+              <select id="cfgSelectionShape"><option value="rectangle">Rectangle (default)</option><option value="hold_lasso">Rectangle — hold for lasso</option><option value="lasso">Freehand lasso</option></select>
+              <div class="sublabel">Hold empty space for 300 ms, then draw a freehand selection without lifting. Normal drags remain rectangular.</div>
             </div>
             <div class="option-row">
               <div><div class="label">Tap room to select</div><div class="sublabel">Select lights inside imported areas or YAML selection zones</div></div>
@@ -12008,7 +12047,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
     setVal('cfgAspectRatio', c.aspect_ratio || '');
     setVal('cfgGlowRenderer',c.glow_renderer==='shared'?'shared':'individual');
     setVal('cfgMobileControlsLayout', c.mobile_controls_layout === 'centered' ? 'centered' : 'compact');
-    setVal('cfgSelectionShape', c.selection_shape === 'lasso' ? 'lasso' : 'rectangle');
+    setVal('cfgSelectionShape', ['lasso','hold_lasso'].includes(c.selection_shape) ? c.selection_shape : 'rectangle');
     setVal('cfgGridSize', c.grid_size || 25);
     setVal('cfgLabelMode', c.label_mode === 'friendly_name' ? 'full' : (c.label_mode || 'smart'));
 
@@ -12819,7 +12858,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       this._fireConfigChanged();
     });
     root.getElementById('cfgSelectionShape')?.addEventListener('change',e=>{
-      if(e.target.value==='lasso')this._config.selection_shape='lasso';
+      if(['lasso','hold_lasso'].includes(e.target.value))this._config.selection_shape=e.target.value;
       else delete this._config.selection_shape;
       this._fireConfigChanged();
     });

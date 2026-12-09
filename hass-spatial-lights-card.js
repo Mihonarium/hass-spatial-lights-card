@@ -371,8 +371,8 @@ class SpatialLightColorCard extends HTMLElement {
     const rotation = [0,90,180,270].includes(source.rotation) ? source.rotation : 0;
     const palette = new Map(list(source.palette).map(p=>[str(p.name).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''),color(p.color)]));
     const paint = v => color(v) || (typeof v==='string' ? palette.get(v.match(/^var\(--fp-color-([a-z0-9-]+)\)$/)?.[1]) : undefined);
-    const image = v => typeof v==='string' && v.length<=4000 && /^(\/(?!\/)|https?:\/\/)/i.test(v) &&
-      !/[\x00-\x20<>"'\\]/.test(v) ? v : undefined;
+    const image = v => typeof v==='string' && ((v.length<=4000 && /^(\/(?!\/)|https?:\/\/)/i.test(v) &&
+      !/[\x00-\x20<>"'\\]/.test(v)) || (v.length<=2800000 && /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(v))) ? v : undefined;
     const wall = w => {
       const a=point({x:w.x1,y:w.y1}), b=point({x:w.x2,y:w.y2});
       if (!a || !b || Math.hypot(a.x-b.x,a.y-b.y)<.001) return null;
@@ -770,13 +770,20 @@ class SpatialLightColorCard extends HTMLElement {
       if(request!==this._floorplanRequest||!this.isConnected)return false;
       const original=SpatialLightColorCard.resolveEasyFloorplanSource(dashboard,source);
       const imported=SpatialLightColorCard.importEasyFloorplan(original,source.floor??base.easy_floorplan_floor,base).config;
-      // Source owns all drawing coordinates; receiving card owns control options.
-      const nextEntities=new Set(imported.entities);
+      const key=JSON.stringify(imported);
+      if(this._floorplanHasPlan&&key===this._floorplanResolvedKey)return true;
+      // Source owns drawing coordinates; receiving card owns control options.
+      const nextEntities=new Set(imported.entities),oldEntities=new Set(this._config.entities||[]);
       this._cancelActiveInteractions();
       this._selectedLights=new Set([...this._selectedLights].filter(id=>nextEntities.has(id)));
       this._history=[];this._historyIndex=-1;
-      // A changed source layout may contain different entities. Do not replay stale light commands.
-      this._lightUndoStack=[];this._lightRedoStack=[];this._openUndoStep=null;this._expectedChanges?.clear();
+      // Geometry-only edits must not erase the light-state undo history.
+      // Clear it only if entity membership changed and the recorded commands
+      // may target fixtures no longer in this card.
+      if(oldEntities.size!==nextEntities.size||[...oldEntities].some(id=>!nextEntities.has(id))){
+        this._lightUndoStack=[];this._lightRedoStack=[];this._openUndoStep=null;this._expectedChanges?.clear();
+      }
+      this._floorplanResolvedKey=key;
       this._floorplanHasPlan=true;
       this._floorplanError=null;
       this._floorplanLoading=false;
@@ -799,7 +806,7 @@ class SpatialLightColorCard extends HTMLElement {
     this._stopFloorplanSourceWatch();
     this._floorplanSource=null;
     this._floorplanError=null;
-    this._floorplanHasPlan=false;
+    this._floorplanHasPlan=false;this._floorplanResolvedKey=null;
     if(config.easy_floorplan_source){
       this._floorplanSource=SpatialLightColorCard.normalizeEasyFloorplanSource(config.easy_floorplan_source);
       this._floorplanLocalConfig=JSON.parse(JSON.stringify(config));
@@ -3186,7 +3193,7 @@ class SpatialLightColorCard extends HTMLElement {
 
   _historyStepTitle(step, verb) {
     if (!step) return verb === 'Undo' ? 'Nothing to undo' : 'Nothing to redo';
-    const kinds = { toggle: 'on/off', color: 'colour', brightness: 'brightness', temperature: 'colour temperature', effect: 'effect', adaptive: 'adaptive lighting', element: 'action', external: 'external change' };
+    const kinds = { toggle: 'on/off', color: 'colour', brightness: 'brightness', temperature: 'colour temperature', effect: 'effect', adaptive: 'adaptive lighting', element: 'action', external: 'external change', scene: 'scene', shuffle: 'colour shuffle', combination: 'combination' };
     const what = kinds[step.kind] || 'change';
     const count = Object.keys(step.before).filter(id => !step.before[id].group).length;
     const shortcut = verb === 'Undo' ? 'Ctrl+Z' : 'Ctrl+Y';
@@ -3911,7 +3918,7 @@ class SpatialLightColorCard extends HTMLElement {
       .floorplan-source-status button:disabled { opacity:.5; cursor:default; }
       .floorplan-source-status[hidden] { display:none; }
       .shared-light-field { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; }
-      .canvas:has(.shared-light-field) .light-glow { display:none; }
+      .canvas:has(.shared-light-field) .light[data-entity^="light."] .light-glow { display:none; }
       .imported-floorplan { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; overflow:hidden; font-family:inherit; }
       .imported-floorplan * { pointer-events:none; }
       .grid {
@@ -9500,7 +9507,8 @@ class SpatialLightColorCard extends HTMLElement {
   }
 
   _updateAllGlows() {
-    if(this._config.glow_renderer==='shared'){this._scheduleSharedLightField();return;}
+    const shared=this._config.glow_renderer==='shared';
+    if(shared)this._scheduleSharedLightField();
     // Glow works in all modes — check if any glow is enabled
     const hasGlobalGlow = this._config.glow.enabled;
     const hasOverrides = Object.keys(this._config.glow_overrides).length > 0;
@@ -9520,6 +9528,7 @@ class SpatialLightColorCard extends HTMLElement {
     const lights = this.shadowRoot.querySelectorAll('.light');
     lights.forEach(lightEl => {
       const id = lightEl.dataset.entity;
+      if(shared&&id.startsWith('light.'))return;
       const st = this._hass?.states[id];
       if (!st) return;
       // Only update if this entity actually has glow enabled
@@ -10452,7 +10461,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
       .geometry-editor-dialog button[hidden] { display:none; }
       .geometry-editor-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(170px,240px); flex:1; min-height:0; overflow:auto; }
       .geometry-workspace { min-width:0; padding:12px; overflow:auto; }
-      .geometry-plan { position:relative; width:100%; max-width:100%; border:1px solid var(--divider-color,#aaa); background:var(--card-background-color,#fff); overflow:hidden; }
+      .geometry-plan { position:relative; width:100%; max-width:100%; border:1px solid var(--divider-color,#aaa); background:var(--card-background-color,#fff); overflow:hidden; --surface-primary:var(--card-background-color,#fff); --text-primary:var(--primary-text-color,#222); --text-secondary:var(--secondary-text-color,#666); --accent-primary:var(--primary-color,#03a9f4); }
       .geometry-drawing,.geometry-hit { position:absolute; inset:0; width:100%; height:100%; }
       .geometry-drawing>svg { width:100%; height:100%; pointer-events:none; display:block; }
       .geometry-hit { touch-action:none; user-select:none; cursor:crosshair; }
@@ -12217,7 +12226,9 @@ class SpatialLightColorCardEditor extends HTMLElement {
       if(!q('#geSnap').checked)return p;
       if(ends){
         let best=null,d=18;
-        for(const w of draft.plan.walls)for(const [x,y] of [[w.x1,w.y1],[w.x2,w.y2]]){
+        for(const [index,w] of draft.plan.walls.entries())for(const end of [1,2]){
+          if(drag&&!drag.draw&&selected?.kind==='walls'&&selected.index===index&&(drag.handle===undefined||Number(drag.handle)===end))continue;
+          const x=w['x'+end],y=w['y'+end];
           const z=Math.hypot(p.x-x,p.y-y);if(z<d){d=z;best={x,y};}
         }
         if(best)return best;

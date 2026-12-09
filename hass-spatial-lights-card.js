@@ -4105,8 +4105,6 @@ class SpatialLightColorCard extends HTMLElement {
       .multi-select-toggle[aria-pressed="true"] { color:var(--accent-primary); border-color:var(--accent-primary); }
       .multi-select-toggle ha-icon { --mdc-icon-size:18px; }
       .canvas.selecting .multi-select-toggle { visibility:hidden; }
-      .relative-brightness-note { grid-column:1/-1; font-size:11px; color:var(--text-secondary); line-height:1.3; padding:2px 0; }
-      .relative-brightness-note[hidden] { display:none; }
       .canvas:has(.shared-light-field) .light[data-entity^="light."] .light-glow { display:none; }
       .imported-floorplan { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; overflow:hidden; font-family:inherit; }
       .imported-floorplan * { pointer-events:none; }
@@ -5621,7 +5619,6 @@ class SpatialLightColorCard extends HTMLElement {
             <input type="range" class="slider" id="brightnessSlider" min="0" max="255" value="${avgState.brightness}" aria-label="Brightness" style="--slider-percent:${brightnessPercent}%;--slider-ratio:${brightnessPercent/100};--slider-fill:${brightnessColor};">
             <span class="slider-value" id="brightnessValue">${Math.round((avgState.brightness/255)*100)}%</span>
           </div>
-          ${this._config.relative_brightness?'<div class="relative-brightness-note" hidden></div>':''}
           <div class="slider-row">
             <input type="range" class="slider temperature" id="temperatureSlider" min="${tempRange.min}" max="${tempRange.max}" value="${clampedTemp}" aria-label="Color temperature" style="--slider-percent:${tempPercent}%;--slider-ratio:${tempPercent/100};">
             <span class="slider-value" id="temperatureValue">${clampedTemp}K</span>
@@ -5655,7 +5652,6 @@ class SpatialLightColorCard extends HTMLElement {
             <input type="range" class="slider" id="brightnessSlider" min="0" max="255" value="${avgState.brightness}" aria-label="Brightness" style="--slider-percent:${brightnessPercent}%;--slider-ratio:${brightnessPercent/100};--slider-fill:${brightnessColor};">
             <span class="slider-value" id="brightnessValue">${Math.round((avgState.brightness/255)*100)}%</span>
           </div>
-          ${this._config.relative_brightness?'<div class="relative-brightness-note" hidden></div>':''}
           <div class="slider-row">
             <input type="range" class="slider temperature" id="temperatureSlider" min="${tempRange.min}" max="${tempRange.max}" value="${clampedTemp}" aria-label="Color temperature" style="--slider-percent:${tempPercent}%;--slider-ratio:${tempPercent/100};">
             <span class="slider-value" id="temperatureValue">${clampedTemp}K</span>
@@ -5774,7 +5770,7 @@ class SpatialLightColorCard extends HTMLElement {
       c.classList.toggle('no-brightness-support', !caps.brightness);
     });
     this._updatePowerToggle(context.controlled || []);
-    if(this._config.relative_brightness)this._updateRelativeBrightnessNote(context.controlled||[],brightness);
+    this._updateRelativeBrightnessHint(context.controlled||[]);
   }
 
   _updateSliderVisual(el) {
@@ -9271,18 +9267,28 @@ class SpatialLightColorCard extends HTMLElement {
       for(const id of plan.groups)this._svc('light',brightness?'turn_on':'turn_off',brightness?{entity_id:id,brightness}:{entity_id:id}).catch(console.warn);
       if(plan.uncovered.length)this._svc('light',brightness?'turn_on':'turn_off',brightness?{entity_id:plan.uncovered,brightness}:{entity_id:plan.uncovered}).catch(console.warn);
     }
-    if(b>=254&&scaled.some(v=>v<254))this._announce('Relative brightness: brightest light at 100%; other lights keep their lower levels.');
-    this._updateRelativeBrightnessNote(controlled,b);
+    // Only explain the surprising outcome when it actually occurs, once
+    // per card instance. Use HA's native transient toast; no layout changes.
+    if(b>=254&&scaled.some(v=>v<254)&&!this._relativeBrightnessHintShown){
+      this._relativeBrightnessHintShown=true;
+      const message='Relative brightness: the brightest light is at 100%; others stay proportionally dimmer.';
+      this.dispatchEvent(new CustomEvent('hass-notification',{detail:{message},bubbles:true,composed:true}));
+      this._announce(message);
+    }
   }
 
-  _updateRelativeBrightnessNote(controlled,level) {
-    const note=this.shadowRoot?.querySelector('.relative-brightness-note');
-    if(!note)return;
-    const ids=this._relativeBrightnessTargets(controlled);
-    note.hidden=!(this._config.relative_brightness&&ids.length>1);
-    if(!note.hidden){
-      note.textContent=level>=254?'Relative: 100% is the brightest light. Others may remain dimmer.':'Relative brightness · preserves ratios; 100% refers to the brightest light.';
+  _updateRelativeBrightnessHint(controlled) {
+    const slider=this._els.brightnessSlider,value=this._els.brightnessValue;
+    if(!slider)return;
+    const relative=this._config.relative_brightness&&this._relativeBrightnessTargets(controlled).length>1;
+    const hint=relative?'Relative brightness: 100% means the brightest light; others keep their relative levels.':'';
+    for(const el of [slider,value]){
+      if(!el)continue;
+      if(hint){if(el.title!==hint)el.title=hint;}
+      else if(el.hasAttribute('title'))el.removeAttribute('title');
     }
+    if(hint){if(slider.getAttribute('aria-description')!==hint)slider.setAttribute('aria-description',hint);}
+    else slider.removeAttribute('aria-description');
   }
 
   _handleBrightnessChange() {

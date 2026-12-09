@@ -21,6 +21,7 @@ async function fixture(t,options={}){
     window.calls=[];
     window.apiCalls=[];
     window.moreInfo=[];
+    window.notifications=[];
     window.configEvents=[];
     window.makeHass=(ids=['light.a','light.b','light.c'])=>{
       const states=Object.fromEntries(ids.map((id,i)=>[id,{
@@ -31,6 +32,7 @@ async function fixture(t,options={}){
         callApi:async(...args)=>window.apiCalls.push(args)};
     };
     window.addEventListener('hass-more-info',e=>window.moreInfo.push(e.detail.entityId));
+    window.addEventListener('hass-notification',e=>window.notifications.push(e.detail.message));
     window.addEventListener('config-changed',e=>window.configEvents.push(e.detail.config));
   });
   await page.addScriptTag({path:resolve(__dirname,'../hass-spatial-lights-card.js')});
@@ -62,8 +64,12 @@ test('touch multi-select toggles membership with single taps, keeps long-press m
   await light(page,'light.a').tap();await selected(page,['light.a']);
   await light(page,'light.b').tap();await selected(page,['light.a','light.b']);
   assert.equal(await page.locator('#brightnessSlider').inputValue(),'128');
-  assert.match(await page.locator('.relative-brightness-note').innerText(),/brightest/i);
+  assert.equal(await page.locator('.relative-brightness-note').count(),0);
+  assert.match(await page.locator('#brightnessSlider').getAttribute('title'),/brightest/i);
+  assert.match(await page.locator('#brightnessSlider').getAttribute('aria-description'),/brightest/i);
+  assert.equal(await page.evaluate(()=>window.notifications.length),0);
   await light(page,'light.a').tap();await selected(page,['light.b']);
+  assert.equal(await page.locator('#brightnessSlider').getAttribute('title'),null);
   // Selecting again must not interpret the tap pair as a power toggle.
   await light(page,'light.a').tap();await selected(page,['light.a','light.b']);
   assert.equal(await page.evaluate(()=>window.calls.length),0);
@@ -313,4 +319,31 @@ test('HA visual updates coalesce without losing intermediate state history or ch
   assert.equal(stats.before,40);
   assert.equal(stats.after,231);
   await selected(page,['light.a']);assert.deepEqual(errors,[]);
+});
+
+test('relative brightness keeps both control layouts clean and warns only on the first unequal maximum commit',async t=>{
+  for(const controls_below of [true,false]){
+    const {page,errors}=await fixture(t);
+    await mountCard(page,{controls_below,relative_brightness:true});
+    await page.locator('#multiSelectToggle').click();
+    await light(page,'light.a').click();await selected(page,['light.a']);
+    await light(page,'light.b').click();await selected(page,['light.a','light.b']);
+    const slider=page.locator('#brightnessSlider');
+    assert.equal(await page.locator('.slider-group > *').count(),2);
+    assert.match(await slider.getAttribute('title'),/brightest/i);
+    assert.equal(await page.evaluate(()=>window.notifications.length),0);
+    const commit=async v=>{
+      await slider.evaluate((el,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));},v);
+      await page.waitForFunction(()=>window.card._sliderCommitTimers.brightness===null);
+    };
+    await commit(200);
+    assert.equal(await page.evaluate(()=>window.notifications.length),0);
+    await commit(255);
+    assert.equal(await page.evaluate(()=>window.notifications.length),1);
+    assert.match(await page.evaluate(()=>window.notifications[0]),/100%/);
+    await commit(255);
+    assert.equal(await page.evaluate(()=>window.notifications.length),1);
+    assert.equal(await page.locator('.slider-group > *').count(),2);
+    assert.deepEqual(errors,[]);
+  }
 });

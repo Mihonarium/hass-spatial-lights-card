@@ -310,6 +310,9 @@ class SpatialLightColorCard extends HTMLElement {
         : [],
       show_live_colors: config.show_live_colors === true,
       group_presets: this._normalizeGroupPresets(config.group_presets, config.entities),
+      show_matching_scenes: config.show_matching_scenes === true,
+      shuffle_colors: config.shuffle_colors === true,
+      scene_members: this._normalizeSceneMembers(config.scene_members),
 
       // Effect presets (array of {effect, icon?} shown as icon circles next to color presets)
       effect_presets: Array.isArray(config.effect_presets)
@@ -1308,6 +1311,8 @@ class SpatialLightColorCard extends HTMLElement {
       // on slow loads. This call is idempotent and cheap (no DOM thrash if
       // every icon is already correct).
       this._refreshEntityIcons();
+      // Scene entities may live off-canvas; refresh just the relevant row.
+      if (this._config.show_matching_scenes && this._selectedLights.size) this._refreshGroupPresets();
     }
   }
 
@@ -2363,6 +2368,7 @@ class SpatialLightColorCard extends HTMLElement {
 
       this._zigbeeGroups = groups;
       this._zigbeeGroupsLoaded = true;
+      if (this._config.show_matching_scenes || this._config.shuffle_colors) this._refreshGroupPresets();
     } finally {
       this._zigbeeGroupsLoading = false;
     }
@@ -3138,6 +3144,11 @@ class SpatialLightColorCard extends HTMLElement {
       .group-preset-dots { display: inline-flex; gap: 2px; }
       .group-preset-dot { display: inline-block; width: 13px; height: 13px; border-radius: 50%; border: 1px solid var(--border-medium); }
       .group-preset-dot.off { background: transparent; border-style: dashed; }
+      .matching-scene-section:not(:first-child), .shuffle-section:not(:first-child) { margin-top: 10px; }
+      .matching-scene-coverage { font-size: 10px; color: var(--text-secondary); }
+      .matching-scene-list { max-height: 120px; overflow-y: auto; }
+      .shuffle-color-button { flex-direction: row; gap: 6px; min-height: 36px; }
+      .shuffle-color-button svg { width: 18px; height: 18px; }
       .presets-area {
         display: flex; flex-wrap: wrap; gap: 0; align-items: center; min-width: 0;
         margin-left: -4px; /* Align visual preset circles with slider left edge */
@@ -3728,7 +3739,7 @@ class SpatialLightColorCard extends HTMLElement {
           <div class="preset-separator power-separator" aria-hidden="true"></div>
           <div class="presets-area">${presetsHtml}</div>
         </div>
-        ${this._config.group_presets.length ? '<div class="group-preset-area" hidden></div>' : ''}
+        ${(this._config.group_presets.length || this._config.show_matching_scenes || this._config.shuffle_colors) ? '<div class="group-preset-area" hidden></div>' : ''}
       </div>
     `;
   }
@@ -3760,7 +3771,7 @@ class SpatialLightColorCard extends HTMLElement {
           <div class="preset-separator power-separator" aria-hidden="true"></div>
           <div class="presets-area">${presetsHtml}</div>
         </div>
-        ${this._config.group_presets.length ? '<div class="group-preset-area" hidden></div>' : ''}
+        ${(this._config.group_presets.length || this._config.show_matching_scenes || this._config.shuffle_colors) ? '<div class="group-preset-area" hidden></div>' : ''}
       </div>
     `;
   }
@@ -4346,10 +4357,12 @@ class SpatialLightColorCard extends HTMLElement {
     if (groupPresetArea) {
       groupPresetArea.addEventListener('pointerdown', e => e.stopPropagation());
       groupPresetArea.addEventListener('click', e => {
-        const button = e.target.closest('button[data-group-preset]');
+        const button = e.target.closest('button');
         if (!button || button.disabled) return;
         e.stopPropagation();
-        this._applyGroupPreset(Number(button.dataset.groupPreset));
+        if (button.dataset.groupPreset !== undefined) this._applyGroupPreset(Number(button.dataset.groupPreset));
+        else if (button.dataset.matchingScene) this._activateMatchingScene(button.dataset.matchingScene);
+        else if (button.hasAttribute('data-shuffle-colors')) this._shuffleSelectedColors();
       });
     }
     if (this._els.brightnessSlider) {
@@ -6182,6 +6195,221 @@ class SpatialLightColorCard extends HTMLElement {
     });
   }
 
+
+  _normalizeSceneMembers(raw) {
+    const clean = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
+    for (const [id, members] of Object.entries(raw)) {
+      if (/^scene\.[a-z0-9_]+$/.test(id) && Array.isArray(members) && members.length &&
+          members.every(m => typeof m === 'string' && /^light\.[a-z0-9_]+$/.test(m))) {
+        clean[id] = [...new Set(members)];
+      }
+    }
+    return clean;
+  }
+
+  // Return null for a single light, an array for a known group (possibly
+  // empty if its membership cannot be verified). Never use names for matching.
+  _knownLightGroupMembers(id) {
+    const a = this._hass?.states?.[id]?.attributes || {};
+    if (Array.isArray(a.entity_id)) {
+      if (a.is_hue_group && Array.isArray(a.lights) && a.lights.length !== a.entity_id.length) return [];
+      return a.entity_id;
+    }
+    const mqttMembers = this._zigbeeGroups?.get(id);
+    if (mqttMembers instanceof Set) return [...mqttMembers];
+    if (a.is_hue_group || this._hass?.entities?.[id]?.platform === 'group') return [];
+    return null;
+  }
+
+  _expandLightMembers(ids) {
+    const result = new Set();
+    const visiting = new Set();
+    const visit = id => {
+      if (typeof id !== 'string' || !/^light\.[a-z0-9_]+$/.test(id) ||
+          !this._hass?.states?.[id] || visiting.has(id)) return false;
+      const members = this._knownLightGroupMembers(id);
+      if (members === null) { result.add(id); return true; }
+      if (!members.length) return false;
+      visiting.add(id);
+      const ok = members.every(visit);
+      visiting.delete(id);
+      return ok;
+    };
+    return Array.isArray(ids) && ids.length && ids.every(visit) ? result : null;
+  }
+
+  _selectedSceneLightMembers() {
+    // Use real selected lights, not the fallback default entity.
+    return this._expandLightMembers([...this._selectedLights].filter(id => id.startsWith('light.')));
+  }
+
+  _resolveSceneMembers(id, hueGroups) {
+    const a = this._hass?.states?.[id]?.attributes || {};
+    // Native HA scenes publish entity_id, including any non-light entities.
+    // An explicit mapping cannot override those authoritative members.
+    if ('entity_id' in a) return this._expandLightMembers(a.entity_id);
+    const reg = this._hass?.entities?.[id];
+    if (reg?.platform === 'hue' && reg.device_id) {
+      const candidates = hueGroups.get(reg.device_id) || [];
+      if (candidates.length === 1) {
+        const members = this._expandLightMembers([candidates[0]]);
+        if (members) return members;
+      }
+    }
+    return this._expandLightMembers(this._config.scene_members?.[id]);
+  }
+
+  _getMatchingScenes() {
+    if (!this._config.show_matching_scenes || !this._selectedLights.size) return [];
+    const selected = this._selectedSceneLightMembers();
+    if (!selected?.size) return [];
+    const states = this._hass?.states || {};
+    const registry = this._hass?.entities || {};
+    const hueGroups = new Map();
+    // Hue scenes and grouped lights share a virtual room/zone device.
+    for (const [id, st] of Object.entries(states)) {
+      if (!id.startsWith('light.') || !st.attributes?.is_hue_group) continue;
+      const reg = registry[id];
+      if (reg?.platform !== 'hue' || !reg.device_id) continue;
+      if (!hueGroups.has(reg.device_id)) hueGroups.set(reg.device_id, []);
+      hueGroups.get(reg.device_id).push(id);
+    }
+    const matches = [];
+    for (const [id, st] of Object.entries(states)) {
+      if (!id.startsWith('scene.')) continue;
+      const members = this._resolveSceneMembers(id, hueGroups);
+      if (!members?.size || ![...members].every(m => selected.has(m))) continue;
+      const a = st.attributes || {};
+      matches.push({id, name: a.name || a.friendly_name || id, count: members.size,
+        selectedCount: selected.size, exact: members.size === selected.size,
+        available: st.state !== 'unavailable', members});
+    }
+    return matches.sort((a,b) => Number(b.exact)-Number(a.exact) || b.count-a.count || String(a.name).localeCompare(String(b.name)) || a.id.localeCompare(b.id));
+  }
+
+  _renderMatchingSceneContent() {
+    const matches = this._getMatchingScenes();
+    if (!matches.length) return '';
+    const items = matches.map(m => {
+      const name = this._escapeHtml(m.name);
+      const coverage = m.exact ? '' : '<span class="matching-scene-coverage">'+m.count+' of '+m.selectedCount+' lights</span>';
+      return '<button type="button" class="group-preset-button" data-matching-scene="'+this._escapeHtml(m.id)+'" '+(m.available?'':'disabled')+' title="'+name+' — '+m.count+' of '+m.selectedCount+' selected lights"><span>'+name+'</span>'+coverage+'</button>';
+    }).join('');
+    return '<div class="matching-scene-section"><div class="group-preset-heading">Scenes for selected lights</div><div class="group-preset-list matching-scene-list">'+items+'</div></div>';
+  }
+
+  async _activateMatchingScene(id) {
+    // Revalidate against current membership and selection, never trust stale DOM.
+    const scene = this._getMatchingScenes().find(m => m.id === id && m.available);
+    if (!scene) return false;
+    try {
+      await this._hass.callService('scene','turn_on',{entity_id:id});
+      this._announceApplied(scene.name,[...scene.members]);
+      return true;
+    } catch (err) {
+      this._announce('Scene activation failed: '+scene.name);
+      console.warn('[spatial-light-card] scene activation failed',err);
+      return false;
+    }
+  }
+
+  _getShuffleSlots() {
+    if (!this._config.shuffle_colors) return [];
+    const slots = [];
+    for (const id of this._selectedLights) {
+      if (!id.startsWith('light.') || this._knownLightGroupMembers(id) !== null) continue;
+      const st = this._hass?.states?.[id];
+      if (st?.state !== 'on') continue;
+      const a = st.attributes || {};
+      if (a.dynamics || (a.effect && !['none','off'].includes(String(a.effect).toLowerCase()))) continue;
+      const modes = a.supported_color_modes;
+      if (!Array.isArray(modes) || !modes.length) continue;
+      const slot = {id, brightness: Number.isInteger(a.brightness) && a.brightness >= 1 && a.brightness <= 255 ? a.brightness : null,
+        rgb: modes.some(m => SpatialLightColorCard.RGB_COLOR_MODES.has(m)), temp: modes.includes('color_temp'),
+        min: Number.isFinite(a.min_color_temp_kelvin) ? a.min_color_temp_kelvin : 1000,
+        max: Number.isFinite(a.max_color_temp_kelvin) ? a.max_color_temp_kelvin : 40000};
+      if (a.color_mode === 'color_temp' && slot.temp && Number.isInteger(a.color_temp_kelvin) &&
+          a.color_temp_kelvin >= slot.min && a.color_temp_kelvin <= slot.max) {
+        slot.color = {color_temp_kelvin:a.color_temp_kelvin};
+      } else if (SpatialLightColorCard.RGB_COLOR_MODES.has(a.color_mode) && slot.rgb &&
+          Array.isArray(a.rgb_color) && a.rgb_color.length === 3 &&
+          a.rgb_color.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+        slot.color = {rgb_color:[...a.rgb_color]};
+      } else continue;
+      slots.push(slot);
+    }
+    return slots;
+  }
+
+  _shuffleColorFits(slot, color) {
+    if ('rgb_color' in color) return slot.rgb;
+    return slot.temp && color.color_temp_kelvin >= slot.min && color.color_temp_kelvin <= slot.max;
+  }
+
+  _canSwapColors(a,b,ca=a.color,cb=b.color) {
+    return JSON.stringify(ca) !== JSON.stringify(cb) &&
+      this._shuffleColorFits(a,cb) && this._shuffleColorFits(b,ca);
+  }
+
+  _canShuffleSelectedColors(slots = this._getShuffleSlots()) {
+    return slots.some((a,i) => slots.slice(i+1).some(b => this._canSwapColors(a,b)));
+  }
+
+  _makeColorShufflePlan(slots, random=Math.random) {
+    // Random compatible swaps conserve the multiset of colors. Keep power and
+    // brightness attached to the fixture, not the shuffled color. Avoid a no-op.
+    const colors = slots.map(s => s.color);
+    const keys = colors.map(c => JSON.stringify(c));
+    for (let i=slots.length-1;i>0;i--) {
+      const compatible = [];
+      for (let j=0;j<i;j++) if (this._canSwapColors(slots[i],slots[j],colors[i],colors[j])) compatible.push(j);
+      if (compatible.length) {
+        const j = compatible[Math.floor(random()*compatible.length)];
+        [colors[i],colors[j]] = [colors[j],colors[i]];
+      }
+    }
+    if (colors.every((c,i) => JSON.stringify(c) === keys[i])) {
+      outer: for (let i=0;i<slots.length;i++) for (let j=i+1;j<slots.length;j++) {
+        if (this._canSwapColors(slots[i],slots[j],colors[i],colors[j])) {
+          [colors[i],colors[j]] = [colors[j],colors[i]];
+          break outer;
+        }
+      }
+    }
+    return slots.flatMap((s,i) => {
+      if (JSON.stringify(colors[i]) === keys[i]) return [];
+      return [{id:s.id, data:{...colors[i], ...(s.brightness === null ? {} : {brightness:s.brightness})}}];
+    });
+  }
+
+  _renderShuffleContent() {
+    if (!this._config.shuffle_colors || !this._canShuffleSelectedColors()) return '';
+    return '<div class="shuffle-section"><button type="button" class="group-preset-button shuffle-color-button" data-shuffle-colors '+(this._colorShuffleBusy?'disabled':'')+' title="Redistribute current colors among selected, lit, compatible lights; keep brightness and power"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3c5 0 7 10 12 10h3M17 13l4 4-4 4M3 17h3c2 0 3-2 4-4M14 9c1-1 2-2 4-2h3M17 3l4 4-4 4"/></svg><span>Shuffle colors</span></button></div>';
+  }
+
+  async _shuffleSelectedColors() {
+    if (this._colorShuffleBusy) return false;
+    const plan = this._makeColorShufflePlan(this._getShuffleSlots());
+    if (!plan.length) return false;
+    this._colorShuffleBusy = true;
+    this._refreshGroupPresets();
+    try {
+      const hass = this._hass;
+      const results = await Promise.allSettled(plan.map(async ({id,data}) => hass.callService('light','turn_on',{entity_id:id,...data})));
+      if (results.some(r => r.status === 'rejected')) {
+        this._announce('Color shuffle partially or completely failed');
+        console.warn('[spatial-light-card] color shuffle failed',results.filter(r => r.status === 'rejected'));
+        return false;
+      }
+      this._announceApplied('Shuffled colors',plan.map(p=>p.id));
+      return true;
+    } finally {
+      this._colorShuffleBusy = false;
+      this._refreshGroupPresets();
+    }
+  }
+
   _renderGroupPresetContent() {
     const presets = this._config.group_presets || [];
     const matches = presets.map((p,i) => ({p,i})).filter(({p}) => this._groupPresetMatches(p));
@@ -6203,7 +6431,7 @@ class SpatialLightColorCard extends HTMLElement {
   _refreshGroupPresets() {
     const area = this.shadowRoot?.querySelector('.group-preset-area');
     if (!area) return;
-    const html = this._renderGroupPresetContent();
+    const html = this._renderGroupPresetContent() + this._renderMatchingSceneContent() + this._renderShuffleContent();
     if (area._groupPresetHtml !== html) {
       area.innerHTML = html;
       area._groupPresetHtml = html;
@@ -7736,6 +7964,9 @@ class SpatialLightColorCard extends HTMLElement {
     }
     if (this._config.show_live_colors) yamlLines.push(`show_live_colors: true`);
     if (this._config.group_presets.length) yamlLines.push('group_presets: ' + JSON.stringify(this._config.group_presets));
+    if (this._config.show_matching_scenes) yamlLines.push('show_matching_scenes: true');
+    if (this._config.shuffle_colors) yamlLines.push('shuffle_colors: true');
+    if (Object.keys(this._config.scene_members).length) yamlLines.push('scene_members: ' + JSON.stringify(this._config.scene_members));
 
     // Adaptive Lighting: emit only what deviates from the defaults
     const al = this._config.adaptive_lighting;
@@ -9432,6 +9663,14 @@ class SpatialLightColorCardEditor extends HTMLElement {
               <div><div class="label">Show Live Colors</div><div class="sublabel">Display current light colors as presets</div></div>
               <ha-switch id="cfgLiveColors"></ha-switch>
             </div>
+            <div class="option-row">
+              <div><div class="label">Show matching scenes</div><div class="sublabel">Find scenes for the selected lights, including contained scenes</div></div>
+              <ha-switch id="cfgMatchingScenes"></ha-switch>
+            </div>
+            <div class="option-row">
+              <div><div class="label">Shuffle colors</div><div class="sublabel">Redistribute existing colors among compatible selected lights</div></div>
+              <ha-switch id="cfgShuffleColors"></ha-switch>
+            </div>
             <div class="input-row">
               <label>Effect Presets</label>
               <datalist id="allEffectsList">
@@ -9876,6 +10115,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
       cfgShowIcons: c.show_entity_icons !== false,
       cfgIconOnly: c.icon_only_mode || false,
       cfgLiveColors: c.show_live_colors || false,
+      cfgMatchingScenes: c.show_matching_scenes === true,
+      cfgShuffleColors: c.shuffle_colors === true,
       cfgAdaptiveEnabled: c.adaptive_lighting === true || !!(c.adaptive_lighting && typeof c.adaptive_lighting === 'object' && c.adaptive_lighting.enabled === true),
       cfgAdaptiveTurnOn: !!(c.adaptive_lighting && typeof c.adaptive_lighting === 'object' && c.adaptive_lighting.turn_on_lights),
       cfgShowPowerButton: c.show_power_button !== false,
@@ -10227,6 +10468,8 @@ class SpatialLightColorCardEditor extends HTMLElement {
     this._bindSwitch('cfgShowIcons', 'show_entity_icons');
     this._bindSwitch('cfgIconOnly', 'icon_only_mode');
     this._bindSwitch('cfgLiveColors', 'show_live_colors');
+    this._bindSwitch('cfgMatchingScenes', 'show_matching_scenes');
+    this._bindSwitch('cfgShuffleColors', 'shuffle_colors');
     this._bindSwitch('cfgAlwaysControls', 'always_show_controls');
     this._bindSwitch('cfgShowPowerButton', 'show_power_button');
     this._bindSwitch('cfgControlsBelow', 'controls_below');

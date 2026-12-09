@@ -1018,6 +1018,7 @@ class SpatialLightColorCard extends HTMLElement {
       floorplan_geometry: SpatialLightColorCard.normalizeImportedPlan(config.floorplan_geometry),
       dynamic_doors: config.dynamic_doors === true,
       glow_renderer: config.glow_renderer === 'shared' ? 'shared' : 'individual',
+      shared_field_resolution: Number.isFinite(Number(config.shared_field_resolution))?Math.max(96,Math.min(640,Math.round(Number(config.shared_field_resolution)))):192,
 
       // Light size customization
       light_size: normalizedLightSize,
@@ -9858,6 +9859,47 @@ class SpatialLightColorCard extends HTMLElement {
     return SpatialLightColorCard.sharedFalloff(t,gc);
   }
 
+
+  // Each wall casts the wedge between its endpoint rays, beyond its line.
+  // Intersect those half-planes with each raster row to mark a single span.
+  // This avoids testing every pixel against every wall; the exact ray
+  // predicate is retained for span endpoints (including grazing rays).
+  static sharedWallOcclusion(px,py,cols,rows,cw,ch,walls) {
+    const stride=cols+1,diff=new Int32Array(stride*rows),sx=cw/cols,sy=ch/rows;
+    const ray=SpatialLightColorCard.prototype._isRayBlockedBySegment;
+    for(const w of walls){
+      let ax=w.x1-px,ay=w.y1-py,bx=w.x2-px,by=w.y2-py;
+      let cross=ax*by-ay*bx;
+      if(Math.abs(cross)<1e-10)continue;
+      if(cross<0){[ax,bx]=[bx,ax];[ay,by]=[by,ay];cross=-cross;}
+      const dx=bx-ax,dy=by-ay;
+      for(let row=0;row<rows;row++){
+        const y=(row+.5)*sy-py;
+        let lo=-Infinity,hi=Infinity,valid=true;
+        const bound=(a,b,strict=false)=>{
+          if(!valid)return;
+          if(Math.abs(a)<1e-12){if(strict?!(0>b):0<b-1e-10)valid=false;return;}
+          const x=b/a;
+          if(a>0)lo=Math.max(lo,x);else hi=Math.min(hi,x);
+        };
+        bound(-ay,-ax*y);bound(by,bx*y);
+        // Match the original ray test's 0.005<t<0.995 interval.
+        bound(dy,cross/.995+dx*y,true);
+        bound(-dy,-cross/.005-dx*y,true);
+        if(!valid||lo>hi)continue;
+        let l=Math.max(0,Math.ceil((lo+px)/sx-.5-1e-9)),r=Math.min(cols-1,Math.floor((hi+px)/sx-.5+1e-9));
+        if(l>r)continue;
+        const blocked=i=>ray(px,py,(i+.5)*sx,(row+.5)*sy,w.x1,w.y1,w.x2,w.y2);
+        while(l<=r&&!blocked(l))l++;
+        while(r>=l&&!blocked(r))r--;
+        if(l<=r){diff[row*stride+l]++;diff[row*stride+r+1]--;}
+      }
+    }
+    const result=new Uint8Array(cols*rows);
+    for(let y=0;y<rows;y++){let n=0;for(let x=0;x<cols;x++){n+=diff[y*stride+x];result[y*cols+x]=n>0?1:0;}}
+    return result;
+  }
+
   _sharedMask(id,px,py,gc,length,cols,rows,cw,ch,walls) {
     this._sharedFieldMasks ||= new Map();
     const key=JSON.stringify([id,px,py,gc.shape,gc.width,length,gc.direction,gc.spread,gc.start_width,gc.edge_softness,gc.falloff,gc.gradient_stops,gc.custom_shape,cols,rows,cw,ch,this._wallConfigVersion]);
@@ -9867,13 +9909,14 @@ class SpatialLightColorCard extends HTMLElement {
     const reach=Math.max(gc.width*1.5,length*1.5,1),sx=cw/cols,sy=ch/rows;
     const relevant=walls.map(w=>({x1:w.x1*cw/100,y1:w.y1*ch/100,x2:w.x2*cw/100,y2:w.y2*ch/100})).filter(w=>
       !(Math.max(w.x1,w.x2)<px-reach||Math.min(w.x1,w.x2)>px+reach||Math.max(w.y1,w.y2)<py-reach||Math.min(w.y1,w.y2)>py+reach));
+    const occlusion=relevant.length?SpatialLightColorCard.sharedWallOcclusion(px,py,cols,rows,cw,ch,relevant):null;
     const minX=Math.max(0,Math.floor((px-reach)/sx)),maxX=Math.min(cols-1,Math.ceil((px+reach)/sx));
     const minY=Math.max(0,Math.floor((py-reach)/sy)),maxY=Math.min(rows-1,Math.ceil((py+reach)/sy));
     const angle=gc.direction*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
     const sorted={...gc,gradient_stops:gc.gradient_stops?.slice().sort((a,b)=>a[0]-b[0]),custom_shape:gc.custom_shape?.slice().sort((a,b)=>a[0]-b[0])};
     for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++){
       const cx=(x+.5)*sx,cy=(y+.5)*sy,weight=this._sharedGlowWeight(cx-px,cy-py,sorted,length,cos,sin);
-      if(weight<=0||relevant.some(w=>this._isRayBlockedBySegment(px,py,cx,cy,w.x1,w.y1,w.x2,w.y2)))continue;
+      if(weight<=0||occlusion?.[y*cols+x])continue;
       data[y*cols+x]=weight;
     }
     if(this._sharedFieldMasks.size>=128&&!this._sharedFieldMasks.has(id))this._sharedFieldMasks.delete(this._sharedFieldMasks.keys().next().value);
@@ -9907,7 +9950,7 @@ class SpatialLightColorCard extends HTMLElement {
     const cw=canvas.clientWidth,ch=canvas.clientHeight;
     if(!cw||!ch)return;
     // Bound raster work independently of the device's pixel ratio.
-    const scale=Math.min(1,192/Math.max(cw,ch)),cols=Math.max(1,Math.round(cw*scale)),rows=Math.max(1,Math.round(ch*scale));
+    const scale=Math.min(1,(this._config.shared_field_resolution||192)/Math.max(cw,ch)),cols=Math.max(1,Math.round(cw*scale)),rows=Math.max(1,Math.round(ch*scale));
     const sources=[];
     for(const id of this._config.entities){
       if(!id.startsWith('light.'))continue;
@@ -10242,6 +10285,7 @@ class SpatialLightColorCard extends HTMLElement {
     if (this._config.floorplan_geometry) yamlLines.push('floorplan_geometry: '+JSON.stringify(this._config.floorplan_geometry));
     if(this._config.dynamic_doors)yamlLines.push('dynamic_doors: true');
     if(this._config.glow_renderer==='shared')yamlLines.push('glow_renderer: shared');
+    if(this._config.shared_field_resolution!==192)yamlLines.push('shared_field_resolution: '+this._config.shared_field_resolution);
     if (this._config.glow_walls?.length) yamlLines.push('glow_walls: '+JSON.stringify(this._config.glow_walls));
     if (Object.keys(this._config.glow_overrides||{}).length) yamlLines.push('glow_overrides: '+JSON.stringify(this._config.glow_overrides));
     if (this._config.glow?.enabled) yamlLines.push('glow: '+JSON.stringify(this._config.glow));

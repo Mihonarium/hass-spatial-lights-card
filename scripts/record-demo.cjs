@@ -199,7 +199,7 @@ async function tour(stage, home, check) {
   await stage.click(...await stage.at(520, 330), { after: 800 });
   await expectSelected(stage, livingIds, 'living room tap');
   await clickIn(stage, '[data-save-light-scene]', { after: 300 });
-  await stage.page.locator('#sceneName').fill('Late night');
+  await stage.page.evaluate(()=>{const el=window.demo.card.shadowRoot.querySelector('#sceneName');el.value='Late night';el.dispatchEvent(new Event('input',{bubbles:true}));});
   await stage.wait(550);
   await check('08-naming');
   await clickIn(stage, '[data-scene-confirm]', { after: 400 });

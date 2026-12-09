@@ -5,7 +5,7 @@ const assert=require('node:assert/strict');
 const {resolve}=require('node:path');
 const {chromium}=require('playwright');
 let browser;
-before(async()=>{browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});});
+before(async()=>{browser=await chromium.launch({headless:true,args:['--enable-unsafe-swiftshader'],...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});});
 after(async()=>{await browser?.close();});
 
 async function fixture(t,options={}){
@@ -217,4 +217,71 @@ test('shared worker renders actual pixels, coalesces updates and falls back to C
   const cpu=await page.evaluate(()=>{const canvas=window.card.shadowRoot.querySelector('.shared-light-field');return Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data);});
   assert.deepEqual(cpu,result);
   assert.deepEqual(errors,[]);
+});
+
+test('WebGL renders the shared field within 2 premultiplied color levels of CPU and recovers from context loss',async t=>{
+  const {page,errors}=await fixture(t);
+  await mountCard(page,{glow_renderer:'shared',shared_field_backend:'webgl',shared_field_resolution:192,shared_field_adaptive:false,glow:{enabled:true,shape:'round',width:'34%',length:'34%',intensity:.9},glow_walls:[{x1:37,y1:0,x2:37,y2:100}]});
+  await page.waitForFunction(()=>['webgl','cpu'].includes(window.card._sharedFieldActiveBackend));
+  const gpu=await page.evaluate(()=>{
+    const c=window.card,g=c._sharedGPU;
+    if(!g)return {supported:false};
+    const {gl,cols,rows}=g,pixels=new Uint8Array(cols*rows*4);
+    gl.readPixels(0,0,cols,rows,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    const out=new Uint8Array(pixels.length);
+    for(let y=0;y<rows;y++)out.set(pixels.subarray((rows-1-y)*cols*4,(rows-y)*cols*4),y*cols*4);
+    // Exercise the actual context-loss listener.
+    gl.getExtension('WEBGL_lose_context').loseContext();
+    return {supported:true,cols,rows,pixels:Array.from(out)};
+  });
+  if(!gpu.supported){
+    assert.equal(await page.evaluate(()=>window.card._sharedFieldActiveBackend),'cpu');
+    t.diagnostic('Float WebGL unavailable on this browser; CPU fallback verified instead.');
+    return;
+  }
+  await page.waitForFunction(()=>window.card._sharedFieldActiveBackend==='cpu');
+  const cpu=await page.evaluate(()=>{
+    const c=window.card;
+    return Array.from(c._sharedFieldBuffers.pixels);
+  });
+  assert.equal(cpu.length,gpu.pixels.length);
+  let max=0,lit=0;
+  for(let i=0;i<cpu.length;i+=4){
+    const a=cpu[i+3],b=gpu.pixels[i+3];max=Math.max(max,Math.abs(a-b));
+    if(a>10)lit++;
+    for(let k=0;k<3;k++)max=Math.max(max,Math.abs(cpu[i+k]*a/255-gpu.pixels[i+k]*b/255));
+  }
+  assert.ok(lit>100);
+  assert.ok(max<=2,'GPU pixel discrepancy: '+max);
+  assert.deepEqual(errors,[]);
+});
+
+test('adaptive shared raster returns to full resolution without a final HA update',async t=>{
+  const {page,errors}=await fixture(t);
+  await mountCard(page,{glow_renderer:'shared',shared_field_backend:'cpu',shared_field_resolution:320,shared_field_adaptive:true,glow:{enabled:true,shape:'round',width:120,length:120}});
+  await page.waitForFunction(()=>window.card._sharedFieldBuffers?.cols===320);
+  await page.evaluate(()=>{const c=window.card;c._activeSliderGesture='brightness';c._scheduleSharedLightField();});
+  await page.waitForFunction(()=>window.card._sharedFieldBuffers?.cols===208);
+  await page.evaluate(()=>{window.card._activeSliderGesture=null;});
+  await page.waitForFunction(()=>window.card._sharedFieldBuffers?.cols===320);
+  assert.deepEqual(errors,[]);
+});
+test('HA visual updates coalesce without losing intermediate state history or changing the selection',async t=>{
+  const {page,errors}=await fixture(t);
+  await mountCard(page,{undo:true,undo_external:true,glow_renderer:'shared',glow:{enabled:true,shape:'round',width:100,length:100}});
+  await light(page,'light.a').click();await selected(page,['light.a']);
+  const stats=await page.evaluate(()=>{
+    const c=window.card;let draws=0,labels=0,history=0;
+    const draw=c.updateLights.bind(c),label=c._repositionLabels.bind(c),track=c._trackExternalChanges.bind(c);
+    c.updateLights=(...a)=>{draws++;return draw(...a)};
+    c._repositionLabels=(...a)=>{labels++;return label(...a)};
+    c._trackExternalChanges=(...a)=>{history++;return track(...a)};
+    for(let i=0;i<20;i++){
+      const h=c.hass,s=h.states['light.a'];
+      c.hass={...h,states:{...h.states,'light.a':{...s,attributes:{...s.attributes,brightness:60+i*9}}}};
+    }
+    return new Promise(resolve=>requestAnimationFrame(()=>resolve({draws,labels,history,brightness:c.hass.states['light.a'].attributes.brightness})));
+  });
+  assert.equal(stats.history,20);assert.equal(stats.draws,1);assert.equal(stats.labels,0);assert.equal(stats.brightness,231);
+  await selected(page,['light.a']);assert.deepEqual(errors,[]);
 });

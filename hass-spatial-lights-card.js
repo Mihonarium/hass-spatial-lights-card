@@ -1131,7 +1131,7 @@ class SpatialLightColorCard extends HTMLElement {
     };
 
     // Bump wall config version to invalidate per-entity wall mask caches
-    this._disposeSharedBackend();this._sharedWorkerFailed=false;
+    this._disposeSharedBackend();this._sharedWorkerFailed=false;this._sharedGPUFailed=false;
     this._dynamicDoorKey=null;this._dynamicPlan=null;this._dynamicGlowWalls=null;
     this._sharedFieldMasks?.clear();this._sharedFieldBuffers=null;this._sharedFieldLastKey=null;
     this._wallConfigVersion = (this._wallConfigVersion || 0) + 1;
@@ -4100,6 +4100,7 @@ class SpatialLightColorCard extends HTMLElement {
       .floorplan-source-status button:disabled { opacity:.5; cursor:default; }
       .floorplan-source-status[hidden] { display:none; }
       .shared-light-field { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; }
+      .shared-light-field[hidden] { display:none; }
       .multi-select-toggle { position:absolute; right:8px; top:8px; z-index:48; border:1px solid var(--border-medium); border-radius:999px; padding:6px 9px; min-height:36px; display:flex; align-items:center; gap:4px; background:var(--surface-elevated); color:var(--text-secondary); font:inherit; font-size:11px; cursor:pointer; }
       .multi-select-toggle[aria-pressed="true"] { color:var(--accent-primary); border-color:var(--accent-primary); }
       .multi-select-toggle ha-icon { --mdc-icon-size:18px; }
@@ -10170,6 +10171,7 @@ class SpatialLightColorCard extends HTMLElement {
   _stopSharedWorker() {
     if(this._sharedWorkerTimeout!=null)clearTimeout(this._sharedWorkerTimeout);
     this._sharedWorkerTimeout=null;
+    this._sharedWorkerRequestSurface=null;
     this._sharedWorker?.terminate();this._sharedWorker=null;
     this._sharedWorkerFlight=null;this._sharedWorkerPending=null;this._sharedWorkerRequestKey=null;
   }
@@ -10236,8 +10238,168 @@ class SpatialLightColorCard extends HTMLElement {
     return true;
   }
 
+  // WebGL uses the exact same CPU-generated visibility masks, uploaded
+  // once per geometry variant. Float blending and tone mapping run on
+  // the GPU. A separate overlay canvas leaves the 2D fallback intact.
+  _createSharedGPU(surface) {
+    const canvas=document.createElement('canvas');
+    canvas.className='shared-light-field shared-light-field-gpu';canvas.hidden=true;
+    canvas.setAttribute('aria-hidden','true');surface.after(canvas);
+    const gpu={surface,canvas,gl:null,textures:new Map(),bytes:0,programs:[],cols:0,rows:0};
+    this._sharedGPU=gpu;
+    const gl=canvas.getContext('webgl2',{alpha:true,antialias:false,premultipliedAlpha:false,depth:false,stencil:false,preserveDrawingBuffer:true});
+    if(!gl)throw Error('WebGL 2 is unavailable');
+    gpu.gl=gl;
+    if(!gl.getExtension('EXT_color_buffer_float')||!gl.getExtension('EXT_float_blend'))throw Error('Floating-point rendering/blending is unavailable');
+    gl.disable(gl.DITHER);
+    const shader=(kind,source)=>{
+      const sh=gl.createShader(kind);gl.shaderSource(sh,source);gl.compileShader(sh);
+      if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)){const error=gl.getShaderInfoLog(sh);gl.deleteShader(sh);throw Error(error||'Shader compilation failed');}
+      return sh;
+    };
+    const program=(vs,fs,names)=>{
+      let v,f,p;
+      try{
+        v=shader(gl.VERTEX_SHADER,vs);f=shader(gl.FRAGMENT_SHADER,fs);p=gl.createProgram();
+        gl.attachShader(p,v);gl.attachShader(p,f);gl.linkProgram(p);
+        if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p)||'Shader linking failed');
+        const uniforms=Object.fromEntries(names.map(name=>[name,gl.getUniformLocation(p,name)]));
+        gpu.programs.push(p);return {p,uniforms};
+      }catch(err){if(p)gl.deleteProgram(p);throw err;}
+      finally{if(v)gl.deleteShader(v);if(f)gl.deleteShader(f);}
+    };
+    const vertex=`#version 300 es
+      precision highp float;
+      uniform vec4 uRect;
+      uniform vec2 uSize;
+      out vec2 vUV;
+      void main(){
+        vUV=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1));
+        vec2 p=uRect.xy+vUV*uRect.zw;
+        gl_Position=vec4(p.x/uSize.x*2.0-1.0,1.0-p.y/uSize.y*2.0,0.0,1.0);
+      }`;
+    const blend=`#version 300 es
+      precision highp float;
+      uniform highp sampler2D uMask;
+      uniform vec3 uColor;
+      in vec2 vUV;
+      out vec4 outColor;
+      void main(){outColor=vec4(uColor*texture(uMask,vUV).r,0.0);}`;
+    const tone=`#version 300 es
+      precision highp float;
+      uniform highp sampler2D uMask;
+      out vec4 outColor;
+      float encodeChannel(float v){
+        float t=1.0-exp(-max(0.0,v));
+        return t<=0.0031308?12.92*t:1.055*pow(t,1.0/2.4)-0.055;
+      }
+      void main(){
+        vec3 s=texelFetch(uMask,ivec2(gl_FragCoord.xy),0).rgb;
+        vec3 c=vec3(encodeChannel(s.r),encodeChannel(s.g),encodeChannel(s.b));
+        float a=max(c.r,max(c.g,c.b));
+        outColor=a>0.0?vec4(c/a,a):vec4(0.0);
+      }`;
+    gpu.blend=program(vertex,blend,['uRect','uSize','uMask','uColor']);
+    gpu.tone=program(vertex,tone,['uRect','uSize','uMask']);
+    gpu.vao=gl.createVertexArray();gl.bindVertexArray(gpu.vao);
+    gpu.target=gl.createTexture();gpu.framebuffer=gl.createFramebuffer();
+    gpu.onLost=e=>{
+      e.preventDefault();
+      if(this._sharedGPU===gpu)this._failSharedGPU('WebGL context lost');
+    };
+    canvas.addEventListener('webglcontextlost',gpu.onLost);
+    return gpu;
+  }
+
+  _destroySharedGPU() {
+    const gpu=this._sharedGPU;if(!gpu)return;
+    this._sharedGPU=null;
+    const {gl,canvas,surface}=gpu;
+    if(gpu.onLost)canvas.removeEventListener('webglcontextlost',gpu.onLost);
+    if(gl){
+      try{
+        for(const entry of gpu.textures.values())gl.deleteTexture(entry.texture);
+        for(const p of gpu.programs)gl.deleteProgram(p);
+        if(gpu.target)gl.deleteTexture(gpu.target);
+        if(gpu.framebuffer)gl.deleteFramebuffer(gpu.framebuffer);
+        if(gpu.vao)gl.deleteVertexArray(gpu.vao);
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      }catch(_){}
+    }
+    gpu.textures.clear();canvas.remove();surface.hidden=false;
+  }
+
+  _failSharedGPU(error) {
+    this._destroySharedGPU();this._sharedGPUFailed=true;this._sharedFieldLastKey=null;
+    console.warn('[spatial-light-card] Shared WebGL unavailable; using CPU:',error);
+    if(this.isConnected)this._scheduleSharedLightField();
+  }
+
+  _sharedGPUTexture(gpu,mask) {
+    const {gl,textures}=gpu;
+    const found=textures.get(mask.key);
+    if(found){textures.delete(mask.key);textures.set(mask.key,found);return found.texture;}
+    const bytes=mask.data.byteLength;
+    while(textures.size&&(textures.size>=512||gpu.bytes+bytes>32*1024*1024)){
+      const key=textures.keys().next().value,old=textures.get(key);
+      gl.deleteTexture(old.texture);gpu.bytes-=old.bytes;textures.delete(key);
+    }
+    const texture=gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D,texture);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,mask.width,mask.height,0,gl.RED,gl.FLOAT,mask.data);
+    if(gl.getError()!==gl.NO_ERROR){gl.deleteTexture(texture);throw Error('Mask texture allocation failed');}
+    textures.set(mask.key,{texture,bytes});gpu.bytes+=bytes;
+    return texture;
+  }
+
+  _drawSharedGPU(frame,surface,key) {
+    try{
+      if(this._sharedGPU?.surface!==surface)this._destroySharedGPU();
+      const gpu=this._sharedGPU||this._createSharedGPU(surface),{gl,canvas}=gpu;
+      if(gl.isContextLost())throw Error('WebGL context lost');
+      const {cols,rows,cw,ch,walls,sources}=frame;
+      gl.activeTexture(gl.TEXTURE0);gl.bindVertexArray(gpu.vao);
+      if(gpu.cols!==cols||gpu.rows!==rows){
+        canvas.width=cols;canvas.height=rows;gpu.cols=cols;gpu.rows=rows;
+        gl.bindTexture(gl.TEXTURE_2D,gpu.target);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,cols,rows,0,gl.RGBA,gl.FLOAT,null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,gpu.framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,gpu.target,0);
+        if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Float framebuffer is incomplete');
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER,gpu.framebuffer);gl.viewport(0,0,cols,rows);
+      gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.ONE,gl.ONE);
+      const blend=gpu.blend;gl.useProgram(blend.p);gl.uniform2f(blend.uniforms.uSize,cols,rows);gl.uniform1i(blend.uniforms.uMask,0);
+      for(const s of sources){
+        const m=this._sharedMask(s.id,s.px,s.py,s.gc,s.length,cols,rows,cw,ch,walls);
+        if(!m.width||!m.height)continue;
+        gl.bindTexture(gl.TEXTURE_2D,this._sharedGPUTexture(gpu,m));
+        gl.uniform4f(blend.uniforms.uRect,m.x,m.y,m.width,m.height);
+        gl.uniform3f(blend.uniforms.uColor,SpatialLightColorCard.linearLightChannel(s.rgb.r)*s.strength,SpatialLightColorCard.linearLightChannel(s.rgb.g)*s.strength,SpatialLightColorCard.linearLightChannel(s.rgb.b)*s.strength);
+        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      }
+      gl.disable(gl.BLEND);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      const tone=gpu.tone;gl.useProgram(tone.p);gl.bindTexture(gl.TEXTURE_2D,gpu.target);
+      gl.uniform4f(tone.uniforms.uRect,0,0,cols,rows);gl.uniform2f(tone.uniforms.uSize,cols,rows);gl.uniform1i(tone.uniforms.uMask,0);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      if(gl.getError()!==gl.NO_ERROR)throw Error('WebGL drawing failed');
+      canvas.hidden=false;surface.hidden=true;
+      this._sharedFieldSurface=surface;this._sharedFieldLastKey=key;this._sharedFieldActiveBackend='webgl';
+      return true;
+    }catch(err){this._failSharedGPU(err);return false;}
+  }
+
   _disposeSharedBackend() {
     this._stopSharedWorker();
+    this._destroySharedGPU();
     if(this._sharedQualityTimer!=null)clearTimeout(this._sharedQualityTimer);
     this._sharedQualityTimer=null;
     this._sharedFieldLastKey=null;this._sharedFieldSurface=null;this._sharedFieldActiveBackend=null;
@@ -10267,6 +10429,12 @@ class SpatialLightColorCard extends HTMLElement {
     const frame={cols,rows,cw,ch,version:this._wallConfigVersion,walls:this._getEffectiveGlowWalls(),sources};
     const key=JSON.stringify([cols,rows,cw,ch,frame.version,sources]);
     const mode=this._config.shared_field_backend||'cpu';
+    if(mode==='webgl'&&!this._sharedGPUFailed){
+      if(key===this._sharedFieldLastKey&&this._sharedFieldSurface===surface&&this._sharedFieldActiveBackend==='webgl')return;
+      if(this._drawSharedGPU(frame,surface,key))return;
+    }
+    if(this._sharedGPU)this._destroySharedGPU();
+    surface.hidden=false;
     const workerWanted=mode==='worker'||(mode==='auto'&&(sources.length>=40||(this._config.shared_field_resolution||192)>=256));
     if(workerWanted&&!this._sharedWorkerFailed&&this._queueSharedWorker(frame,surface,key))return;
     if(this._sharedWorker)this._stopSharedWorker();

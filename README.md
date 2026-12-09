@@ -167,7 +167,18 @@ glow:
   scale_with_brightness: true
 ```
 
-The shared renderer accumulates the enabled lights' contributions in linear RGB, then tone-maps them into one translucent field. Light paths are clipped by wall geometry, including dynamic doors; visibility masks are cached and re-used across colour/intensity changes. It supports the existing glow shapes and gradient/falloff settings approximately, with a bounded-resolution canvas. Compact, byte-bounded cached masks store only each fixture's illuminated bounding rectangle (up to 32 MiB of mask data per card); the compositor reuses its raster buffers between frames. This is a visual lighting approximation, not a physical illuminance simulation. The original individual glow renderer remains the default (`glow_renderer: individual`).
+The shared renderer accumulates the enabled lights' contributions in linear RGB, then tone-maps them into one translucent field. Light paths are clipped by wall geometry, including dynamic doors; visibility masks are cached and re-used across colour/intensity changes. It supports the existing glow shapes and gradient/falloff settings approximately, with a bounded-resolution canvas. Compact, byte-bounded cached masks store only each fixture's illuminated bounding rectangle (up to 32 MiB of mask data per card); the compositor reuses its raster buffers between frames. The CPU compositor updates only affected rows after a light changes, retaining original blending order. Home Assistant state bursts are batched into animation frames without dropping undo/history events. Scene matching and label placement cache their relevant inputs. This is a visual lighting approximation, not a physical illuminance simulation. The original individual glow renderer remains the default (`glow_renderer: individual`).
+
+For shared illumination, the Glow editor exposes:
+
+- `shared_field_resolution` (96–640, default 192): maximum raster dimension. Higher resolution improves shadow edges but costs more computation.
+- `shared_field_adaptive: true` (default): temporarily reduces rasters of 192px or greater during live adjustments, then automatically restores full quality. Set false for constant resolution.
+- `shared_field_backend: cpu` (default): deterministic incremental CPU rendering; no extra runtime dependencies.
+- `shared_field_backend: auto`: uses a Web Worker for 40+ active lights or a configured resolution of 256px or higher; smaller plans stay on CPU.
+- `shared_field_backend: worker`: runs the same mask generation and incremental CPU renderer off the main thread. It keeps at most one in-flight and one pending frame; unsupported workers, CSP restrictions or failures fall back to CPU.
+- `shared_field_backend: webgl` (experimental): uses WebGL 2 and float blending for GPU accumulation and tone mapping, with the same cached CPU visibility masks. The texture cache is bounded at 32 MiB in addition to CPU mask storage. Unsupported float textures/blending or context loss fall back automatically to CPU.
+
+These options apply only to shared illumination, not the individual CSS-glow renderer. Worker and WebGL performance depends on the device and browser; GPU output may differ by a small rounding tolerance. No external libraries or network access are required at runtime.
 
 ### Draggable floating controls
 
@@ -181,7 +192,7 @@ The floating panel is shown for a selection (or when an explicit always-show/def
 
 The compact/centered mobile layout, optional power and undo/redo controls from main are retained. Combinations, scenes and shuffling are included in undo history when undo is enabled.
 
-Development regression checks: `node --test tests/*.test.cjs`. Live browser and Home Assistant integration testing is still required.
+Development regression checks: `node --test tests/*.test.cjs`. Chromium interaction regressions run in CI using mock HA APIs. Physical-device and live Home Assistant integration testing are still required.
 
 
 ## Guided setup and selection controls

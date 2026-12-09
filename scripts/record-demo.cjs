@@ -9,7 +9,7 @@ const assert=require('node:assert/strict');
 (async()=>{
   const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
   try {
-    const page=await browser.newPage({viewport:{width:1040,height:760},deviceScaleFactor:1});
+    const page=await browser.newPage({viewport:{width:1040,height:880},deviceScaleFactor:1});
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.setContent('<!doctype html><meta charset="utf-8"><style>'+
       '*{box-sizing:border-box}body{margin:0;background:#0b101a;color:#f0f3f8;font:16px system-ui,sans-serif;--primary-background-color:#0b101a;--card-background-color:#111b2b;--primary-text-color:#e4ebf5;--secondary-text-color:#aab8ca;--primary-color:#80b9ff}'+
@@ -59,7 +59,7 @@ const assert=require('node:assert/strict');
       addScene('scene.warm_evening','Warm evening',snapshot(living));
       addScene('scene.cinema','Cinema',Object.fromEntries(living.map((id,i)=>[id,{state:'on',brightness:75+i*12,rgb_color:i%2?[255,120,183]:[108,91,255]}])));
       const card=document.createElement('spatial-light-color-card');
-      card.setConfig({entities:ids,positions,aspect_ratio:'1000:550',floorplan_geometry:plan,theme_mode:'dark',icon_style:'emoji',show_entity_icons:false,label_mode:'none',light_size:28,controls_below:true,always_show_controls:true,show_multi_select:true,relative_brightness:true,show_save_scene:true,show_matching_scenes:true,shuffle_colors:true,undo:true,undo_external:false,selection_shape:'hold_lasso',tap_room_to_select:true,auto_room_detection:true,light_single_tap:false,glow_renderer:'shared',shared_field_resolution:320,glow:{enabled:true,shape:'round',width:'24%',length:'24%',intensity:1.0,scale_with_brightness:false},color_presets:['#ffac6c','#e491ff','#65b8ff']});
+      card.setConfig({entities:ids,positions,aspect_ratio:'1000:550',floorplan_geometry:plan,glow_walls:card.constructor.planShadowWalls(card.constructor.normalizeImportedPlan(plan)),theme_mode:'dark',icon_style:'emoji',show_entity_icons:false,label_mode:'none',light_size:28,controls_below:true,always_show_controls:true,show_multi_select:true,relative_brightness:true,show_save_scene:true,show_matching_scenes:true,shuffle_colors:true,undo:true,undo_external:false,selection_shape:'hold_lasso',tap_room_to_select:true,auto_room_detection:true,light_single_tap:false,glow_renderer:'shared',shared_field_resolution:320,glow:{enabled:true,shape:'round',width:'24%',length:'24%',intensity:1.0,scale_with_brightness:true},color_presets:['#ffac6c','#e491ff','#65b8ff']});
       const apply=(id,data,on=true)=>{
         if(!states[id]||!id.startsWith('light.'))return;
         const old=states[id],attrs={...old.attributes};
@@ -99,7 +99,7 @@ const assert=require('node:assert/strict');
       const from=await page.evaluate(()=>{const r=document.getElementById('cursor');return [parseFloat(r.style.left)||0,parseFloat(r.style.top)||0]});
       for(let i=1;i<=n;i++){const t=i/n;await page.mouse.move(from[0]+(x-from[0])*t,from[1]+(y-from[1])*t);await capture();}
     }
-    async function click(x,y){await move(x,y);await page.mouse.down();await capture(2);await page.mouse.up();await capture(5);}
+    async function click(x,y){await move(x,y);await page.mouse.click(x,y);await page.evaluate(()=>document.getElementById('cursor').classList.add('down'));await capture(2);await page.evaluate(()=>document.getElementById('cursor').classList.remove('down'));await capture(5);}
     async function center(locator){const b=await locator.boundingBox();assert.ok(b,'Control not visible');return [b.x+b.width/2,b.y+b.height/2];}
     async function clickLoc(locator){await locator.waitFor();await click(...await center(locator));}
     async function pos(x,y){const b=await canvas.boundingBox();return [b.x+b.width*x/1000,b.y+b.height*y/550];}
@@ -113,13 +113,13 @@ const assert=require('node:assert/strict');
     await caption('02 / COLOR','One color wheel, every selected light','See the shared illumination change in real time.');
     const wheel=page.locator('#colorWheelMini'),wb=await wheel.boundingBox();assert.ok(wb);
     const wx=wb.x+wb.width/2,wy=wb.y+wb.height/2,r=Math.min(wb.width,wb.height)*.34;
-    await move(wx+r,wy,7);await page.mouse.down();await capture(2);
+    await move(wx+r,wy,7);await page.mouse.down();
     for(let i=1;i<=18;i++){const a=i/18*2.4;await page.mouse.move(wx+Math.cos(a)*r,wy+Math.sin(a)*r);await capture();}
     await page.mouse.up();await capture(10);
     assert.ok(await page.evaluate(()=>window.demoCalls.some(c=>c[0]==='light'&&c[2]?.rgb_color)));
     await caption('03 / BRIGHTNESS','Dim five lights together','Relative brightness preserves the balance between fixtures.');
     const slider=page.locator('#brightnessSlider'),sb=await slider.boundingBox();assert.ok(sb);
-    const sx=sb.x+sb.width*.9,sy=sb.y+sb.height*.5;await move(sx,sy);await page.mouse.down();await capture(2);
+    const sx=sb.x+sb.width*.9,sy=sb.y+sb.height*.5;await move(sx,sy);await page.mouse.down();
     for(let i=1;i<=12;i++){await page.mouse.move(sx-sb.width*.48*i/12,sy);await capture();}
     await page.mouse.up();await capture(12);
     assert.ok(await page.evaluate(()=>window.demoCalls.some(c=>c[0]==='light'&&c[2]?.brightness!=null)));
@@ -147,6 +147,7 @@ const assert=require('node:assert/strict');
     let [px,py]=await pos(...points[0]);await move(px,py);await page.mouse.down();await page.waitForTimeout(360);await capture(3);
     for(let i=1;i<points.length;i++){const [nx,ny]=await pos(...points[i]);for(let j=1;j<=5;j++){await page.mouse.move(px+(nx-px)*j/5,py+(ny-py)*j/5);await capture();}px=nx;py=ny;}
     await page.mouse.up();await capture(12);
+    assert.equal((await selected()).length,3);
     await caption('SPATIAL LIGHTS','Control a whole home like a single light.','Actual interface · simulated Home Assistant state and service responses.');
     await capture(24);
     assert.deepEqual(errors,[]);

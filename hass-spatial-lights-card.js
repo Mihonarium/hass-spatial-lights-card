@@ -178,8 +178,209 @@ class SpatialLightColorCard extends HTMLElement {
     this._zigbeeGroupsRefreshTimer = null;
   }
 
+
+  /** Easy Floorplan interoperability. Only declarative, validated geometry
+   * is imported: no source card HTML, actions, templates or custom CSS. */
+  static easyFloorplanFloors(source) {
+    if (!source || typeof source !== 'object' ||
+        source.type !== 'custom:easy-floorplan-card') throw Error('Choose an Easy Floorplan card configuration.');
+    return Array.isArray(source.floors) && source.floors.length
+      ? source.floors.filter(f => f && typeof f === 'object')
+      : [{...source, id:'default', name:source.title || 'Floor plan'}];
+  }
+
+  static normalizeImportedPlan(source) {
+    if (!source || typeof source !== 'object') return null;
+    const num = (v, fallback, min=-1000000, max=1000000) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.min(max,Math.max(min,v)) : fallback;
+    const str = (v, fallback='') => typeof v === 'string' ? v.slice(0,500) : fallback;
+    const list = v => Array.isArray(v) ? v.slice(0,3000).filter(x=>x && typeof x==='object') : [];
+    const color = v => typeof v === 'string' && /^(#[0-9a-f]{3,8}|[a-z]{1,24}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%+-]+\))$/i.test(v) ? v : undefined;
+    const point = p => {
+      const x = num(p?.x,NaN), y = num(p?.y ?? p?.true,NaN);
+      return Number.isFinite(x) && Number.isFinite(y) ? {x,y} : null;
+    };
+    const width = num(source.width,1000,1,100000), height = num(source.height,600,1,100000);
+    const rotation = [0,90,180,270].includes(source.rotation) ? source.rotation : 0;
+    const palette = new Map(list(source.palette).map(p=>[str(p.name).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''),color(p.color)]));
+    const paint = v => color(v) || (typeof v==='string' ? palette.get(v.match(/^var\(--fp-color-([a-z0-9-]+)\)$/)?.[1]) : undefined);
+    const image = v => typeof v==='string' && v.length<=4000 && /^(\/(?!\/)|https?:\/\/)/i.test(v) &&
+      !/[\x00-\x20<>"'\\]/.test(v) ? v : undefined;
+    const wall = w => {
+      const a=point({x:w.x1,y:w.y1}), b=point({x:w.x2,y:w.y2});
+      if (!a || !b || Math.hypot(a.x-b.x,a.y-b.y)<.001) return null;
+      return {x1:a.x,y1:a.y,x2:b.x,y2:b.y,thickness:num(w.thickness,undefined,.5,1000),divider:w.divider===true,kind:w.kind==='railing'?'railing':'wall'};
+    };
+    const walls=list(source.walls).map(wall).filter(Boolean);
+    const areas=list(source.areas).flatMap(a=>{
+      const points=list(a.points).map(point).filter(Boolean);
+      if (points.length<3 || points.length!==list(a.points).length) return [];
+      // Materialize room side walls for rectangular areas. Do not guess
+      // where side overrides on irregular polygons belong.
+      if (a.sideWalls && points.length===4) {
+        const xs=[...new Set(points.map(p=>p.x))].sort((a,b)=>a-b),ys=[...new Set(points.map(p=>p.y))].sort((a,b)=>a-b);
+        if(xs.length===2 && ys.length===2 && new Set(points.map(p=>p.x+','+p.y)).size===4) {
+          const [l,r]=xs,[t,b]=ys;
+          for(const [side,edge] of Object.entries({top:[l,t,r,t],bottom:[l,b,r,b],left:[l,t,l,b],right:[r,t,r,b]})) {
+            const v=a.sideWalls[side];
+            const segments=Array.isArray(v)?list(v):[{start:0,end:1,state:v}];
+            for(const seg of segments) {
+              if (!['wall','divider'].includes(seg.state)) continue;
+              const start=num(seg.start,0,0,1),end=num(seg.end,1,0,1);
+              if(end<=start)continue;
+              const [x1,y1,x2,y2]=edge;
+              walls.push({x1:x1+(x2-x1)*start,y1:y1+(y2-y1)*start,x2:x1+(x2-x1)*end,y2:y1+(y2-y1)*end,divider:seg.state==='divider',kind:'wall'});
+            }
+          }
+        }
+      }
+      return [{points,name:str(a.name),showName:a.showName!==false,labelSize:num(a.labelSize,16,3,150),
+        color:paint(a.color),opacity:num(a.opacity,.10,0,1),borderColor:paint(a.borderColor),borderWidth:num(a.borderWidth,1,0,30)}];
+    });
+    const openings=list(source.openings).flatMap(o=>{
+      const p=point(o),length=num(o.length,0,0,100000);
+      if(!p || !length || !['door','window','passage','skylight'].includes(o.type)) return [];
+      return [{...p,length,angle:num(o.angle,0,-360,360),type:o.type,motion:str(o.motion,'swing'),
+        flipH:o.flipH===true,flipV:o.flipV===true,open:o.type==='passage'||(o.type==='door'&&!o.entity&&o.motion!=='fixed'&&o.motion!=='slide'&&o.motion!=='roll'&&o.invert!==true),
+        entity:typeof o.entity==='string'&&/^[a-z_]+\.[a-z0-9_]+$/.test(o.entity)?o.entity:undefined}];
+    });
+    const furniture=list(source.furniture).flatMap(f=>{
+      const p=point(f),w=num(f.w,0,0,100000),h=num(f.h,0,0,100000);
+      if(!p||!w||!h)return [];
+      return [{...p,w,h,type:str(f.type),angle:num(f.angle,0,-360,360),color:paint(f.color)}];
+    });
+    const texts=list(source.texts).flatMap(t=>{
+      const p=point(t);return p&&typeof t.text==='string'?[{...p,text:str(t.text),size:num(t.size,16,3,150),angle:num(t.angle,0,-360,360),color:paint(t.color)}]:[];
+    });
+    const items=list(source.items).flatMap(i=>{
+      const p=point(i);
+      return p&&typeof i.entity==='string'&&/^(light|switch|scene|input_boolean|binary_sensor)\.[a-z0-9_]+$/.test(i.entity)
+        ?[{...p,entity:i.entity,name:str(i.name),size:num(i.size,undefined,12,160),glow:i.glow===true}]:[];
+    });
+    return {width,height,rotation,skin:['odnetnin','pastel','tron'].includes(source.skin)?source.skin:'default',
+      appearance:source.appearance==='line-art'?'line-art':'normal',image:image(source.image),imageFit:['stretch','cover','contain'].includes(source.imageFit)?source.imageFit:'stretch',
+      imageOpacity:num(source.imageOpacity,1,0,1),walls: walls.slice(0,6000),areas,openings,furniture,texts,items};
+  }
+
+  static importedPlanFrame(p) {
+    const {width:w,height:h,rotation:r}=p;
+    const W=r===90||r===270?h:w,H=r===90||r===270?w:h;
+    const rotate=(x,y)=>r===90?[h-y,x]:r===180?[w-x,h-y]:r===270?[y,w-x]:[x,y];
+    const percent=(x,y)=>{const [a,b]=rotate(x,y);return {x:100*a/W,y:100*b/H};};
+    const transform=r===90?'translate('+h+' 0) rotate(90)':r===180?'translate('+w+' '+h+') rotate(180)':r===270?'translate(0 '+w+') rotate(-90)':'';
+    return {W,H,percent,transform};
+  }
+
+  // Cut intervals where a compatible, aligned opening lies on a wall.
+  // Windows remain shadow blockers; passages and statically open doors do not.
+  static importedWallSegments(p, shadow=false) {
+    const out=[];
+    for(const w of p.walls) {
+      if(shadow&&(w.divider||w.kind==='railing'))continue;
+      const dx=w.x2-w.x1,dy=w.y2-w.y1,len=Math.hypot(dx,dy);
+      if(!len)continue;
+      const ux=dx/len,uy=dy/len;
+      const gaps=[];
+      for(const o of p.openings) {
+        if(o.type==='skylight'||(shadow&&!(o.type==='passage'||(o.type==='door'&&o.open))))continue;
+        const angle=o.angle*Math.PI/180;
+        if(Math.abs(ux*Math.sin(angle)-uy*Math.cos(angle))>.08)continue;
+        const rx=o.x-w.x1,ry=o.y-w.y1;
+        if(Math.abs(rx*uy-ry*ux)>Math.max(4,(w.thickness||8)/2+1))continue;
+        const center=rx*ux+ry*uy,start=Math.max(0,center-o.length/2),end=Math.min(len,center+o.length/2);
+        if(end>start)gaps.push([start,end]);
+      }
+      gaps.sort((a,b)=>a[0]-b[0]);
+      const emit=(a,b)=>{if(b-a>.001)out.push({...w,x1:w.x1+ux*a,y1:w.y1+uy*a,x2:w.x1+ux*b,y2:w.y1+uy*b});};
+      let cursor=0;
+      for(const [a,b] of gaps){emit(cursor,a);cursor=Math.max(cursor,b);}
+      emit(cursor,len);
+    }
+    return out;
+  }
+
+  static importEasyFloorplan(source,floorId,base={}) {
+    const floors=this.easyFloorplanFloors(source);
+    const floor=floorId!=null?floors.find(f=>f.id===floorId):floors.find(f=>f.id===source.defaultFloor)||floors[0];
+    if(!floor)throw Error('Floor not found.');
+    const p=this.normalizeImportedPlan({...source,...floor, width:source.width,height:source.height,rotation:source.rotation,skin:source.skin,appearance:source.appearance,palette:source.palette});
+    const frame=this.importedPlanFrame(p),positions={},labels={},sizes={},glows={},entities=[];
+    let duplicates=0;
+    for(const i of p.items) {
+      if(Object.hasOwn(positions,i.entity)){duplicates++;continue;}
+      entities.push(i.entity);
+      positions[i.entity]=frame.percent(i.x,i.y);
+      if(i.name)labels[i.entity]=i.name;
+      if(i.size)sizes[i.entity]=i.size;
+      if(i.glow&&i.entity.startsWith('light.'))glows[i.entity]={enabled:true,shape:'round'};
+    }
+    const walls=this.importedWallSegments(p,true).map(w=>{
+      const a=frame.percent(w.x1,w.y1),b=frame.percent(w.x2,w.y2);
+      return {x1:a.x,y1:a.y,x2:b.x,y2:b.y};
+    });
+    const config={...base,type:'custom:spatial-light-color-card',entities,positions,aspect_ratio:frame.W+':'+frame.H,
+      title:base.title||source.title||floor.name||'',floorplan_geometry:p,glow_walls:walls,
+      label_overrides:labels,size_overrides:sizes,glow_overrides:glows,canvas_elements:[]};
+    delete config.easy_floorplan;delete config.easy_floorplan_floor;
+    delete config.background_image;
+    if(!entities.includes(config.default_entity))delete config.default_entity;
+    return {config,duplicates};
+  }
+
+  static findEasyFloorplanCards(raw) {
+    const cards=[];
+    const visit=(x,path,depth)=>{
+      if(!x||typeof x!=='object'||depth>25)return;
+      if(x.type==='custom:easy-floorplan-card'){cards.push({config:x,label:(x.title||'Easy Floorplan')+' — '+path});return;}
+      if(Array.isArray(x))x.forEach((v,i)=>visit(v,path+' / '+(i+1),depth+1));
+      else for(const k of ['views','sections','cards','card'])if(x[k])visit(x[k],path+' / '+k,depth+1);
+    };
+    visit(raw,'Dashboard',0);return cards;
+  }
+
+  _renderImportedPlan() {
+    const p=this._config.floorplan_geometry;
+    if(!p)return '';
+    const {W,H,transform}=SpatialLightColorCard.importedPlanFrame(p);
+    const skins={
+      default:['var(--surface-primary)','var(--text-secondary)','var(--text-primary)','#a0a0a0','var(--accent-primary)',8],
+      odnetnin:['#fffdf7','#3b3b3b','#3b3b3b','#b9b3a7','#e4444c',10],
+      pastel:['#fdf7f9','#8b8296','#4a4453','#d8cfe0','#a8c8ec',7],
+      tron:['#05080c','#7de3ff','#cdf6ff','#1e4b57','#22d3ee',5]
+    };
+    const [paper,ink,text,furn,accent,thickness]=p.appearance==='line-art'?['#fff','#222','#222','#aaa','#888',8]:skins[p.skin];
+    const e=v=>this._escapeHtml(v);
+    const line=(a,b,c,d,stroke=ink,extra='')=>'<line x1="'+a+'" y1="'+b+'" x2="'+c+'" y2="'+d+'" stroke="'+e(stroke)+'" '+extra+'/>';
+    const label=(x,y,value,size,color=text,angle=0)=>'<text x="'+x+'" y="'+y+'" fill="'+e(color)+'" font-size="'+size+'" text-anchor="middle" dominant-baseline="central" transform="rotate('+angle+' '+x+' '+y+')">'+e(value)+'</text>';
+    const area=p.areas.map(a=>'<polygon points="'+a.points.map(v=>v.x+','+v.y).join(' ')+'" fill="'+e(a.color||accent)+'" fill-opacity="'+a.opacity+'" stroke="'+e(a.borderColor||'none')+'" stroke-width="'+a.borderWidth+'"/>').join('');
+    const walls=SpatialLightColorCard.importedWallSegments(p).map(w=>line(w.x1,w.y1,w.x2,w.y2,ink,'stroke-width="'+(w.divider?1:(w.thickness||thickness)*(w.kind==='railing'?.4:1))+'" '+(w.divider?'stroke-dasharray="5 4"':''))).join('');
+    const openings=p.openings.map(o=>{
+      if(o.type==='passage')return '';
+      const l=o.length/2, mirror=' scale('+(o.flipH?-1:1)+' '+(o.flipV?-1:1)+')';
+      let body;
+      if(o.type==='door'&&o.motion==='swing'&&o.open)body=line(-l,0,-l,-o.length)+ '<path d="M '+l+' 0 A '+o.length+' '+o.length+' 0 0 0 '+(-l)+' '+(-o.length)+'" fill="none" stroke="'+e(ink)+'" stroke-width="1" stroke-dasharray="3 3"/>';
+      else if(o.type==='window')body=line(-l,-2,l,-2,accent)+line(-l,2,l,2,accent)+line(-l,-3,-l,3)+line(l,-3,l,3);
+      else if(o.type==='skylight')body='<rect x="'+(-l)+'" y="'+(-l/2)+'" width="'+o.length+'" height="'+l+'" fill="none" stroke="'+e(accent)+'" stroke-dasharray="3 3"/>';
+      else body=line(-l,0,l,0,ink,'stroke-width="3"');
+      return '<g transform="translate('+o.x+' '+o.y+') rotate('+o.angle+')'+mirror+'">'+body+'</g>';
+    }).join('');
+    const furniture=p.furniture.map(f=>{
+      const c=e(f.color||furn),x=-f.w/2,y=-f.h/2,sw=Math.max(.7,Math.min(f.w,f.h)*.025);
+      const rect=(x,y,w,h,r=2)=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+c+'" fill-opacity=".20" stroke="'+c+'" stroke-width="'+sw+'"/>';
+      let body;
+      if(['roundTable','plant','indoorPalm','hotTub'].includes(f.type))body='<ellipse rx="'+(f.w/2)+'" ry="'+(f.h/2)+'" fill="'+c+'" fill-opacity=".2" stroke="'+c+'" stroke-width="'+sw+'"/>';
+      else {body=rect(x,y,f.w,f.h);if(f.type==='bed')body+=rect(x+f.w*.08,y+f.h*.06,f.w*.38,f.h*.2)+rect(x+f.w*.54,y+f.h*.06,f.w*.38,f.h*.2);else if(['sofa','sectional','chair'].includes(f.type))body+=rect(x+f.w*.1,y+f.h*.15,f.w*.8,f.h*.68);else if(f.type==='stairs'){for(let i=1;i<9;i++)body+=line(x,y+f.h*i/9,x+f.w,y+f.h*i/9,f.color||furn);}}
+      return '<g transform="translate('+f.x+' '+f.y+') rotate('+f.angle+')">'+body+'</g>';
+    }).join('');
+    const names=p.areas.filter(a=>a.showName&&a.name).map(a=>label(a.points.reduce((s,v)=>s+v.x,0)/a.points.length,a.points.reduce((s,v)=>s+v.y,0)/a.points.length,a.name,a.labelSize)).join('');
+    const texts=p.texts.map(t=>label(t.x,t.y,t.text,t.size,t.color||text,t.angle)).join('');
+    const img=p.image?'<image href="'+e(p.image)+'" width="'+p.width+'" height="'+p.height+'" opacity="'+p.imageOpacity+'" preserveAspectRatio="'+(p.imageFit==='stretch'?'none':p.imageFit==='cover'?'xMidYMid slice':'xMidYMid meet')+'"/>':'';
+    return '<svg class="imported-floorplan" aria-hidden="true" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none"><g transform="'+transform+'"><rect width="'+p.width+'" height="'+p.height+'" fill="'+paper+'"/>'+img+area+furniture+walls+openings+names+texts+'</g></svg>';
+  }
+
   /** Home Assistant integration */
   setConfig(config) {
+    if (config.easy_floorplan) config = SpatialLightColorCard.importEasyFloorplan(config.easy_floorplan,config.easy_floorplan_floor,config).config;
     if (!config.entities || !Array.isArray(config.entities)) {
       throw new Error('You must specify entities as an array');
     }
@@ -273,6 +474,7 @@ class SpatialLightColorCard extends HTMLElement {
       temperature_min: Number.isFinite(tempMin) ? tempMin : null,
       temperature_max: Number.isFinite(tempMax) ? tempMax : null,
       background_image: backgroundImage,
+      floorplan_geometry: SpatialLightColorCard.normalizeImportedPlan(config.floorplan_geometry),
 
       // Light size customization
       light_size: normalizedLightSize,
@@ -2452,7 +2654,7 @@ class SpatialLightColorCard extends HTMLElement {
         ${showHeader ? this._renderHeader() : ''}
         <div class="canvas-wrapper">
           <div class="canvas${(this._config.canvas_touch_scroll && this._lockPositions && !this._editPositionsMode) ? ' touch-scroll' : ''}" id="canvas" role="application" aria-label="Spatial light control area" style="${this._canvasBackgroundStyle()}">
-            <div class="grid"></div>
+            ${this._config.floorplan_geometry ? this._renderImportedPlan() : '<div class="grid"></div>'}
             ${this._config.entities.length === 0 ? this._renderEmptyState() : this._renderLightsHTML()}
             ${this._renderCanvasElementsHTML()}
             ${controlsPosition === 'floating' ? this._renderControlsFloating(showControls, controlContext) : ''}
@@ -2643,6 +2845,8 @@ class SpatialLightColorCard extends HTMLElement {
         opacity: var(--canvas-background-opacity, 1);
         pointer-events: none; z-index: 0;
       }
+      .imported-floorplan { position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; overflow:hidden; font-family:inherit; }
+      .imported-floorplan * { pointer-events:none; }
       .grid {
         position: absolute; inset: 0;
         background-image: radial-gradient(circle, var(--grid-dots) 1px, transparent 1px);
@@ -7888,6 +8092,7 @@ class SpatialLightColorCard extends HTMLElement {
   _generateYAML() {
     const indent = '  ';
     const yamlLines = [`type: custom:spatial-light-color-card`];
+    if (this._config.floorplan_geometry) yamlLines.push('floorplan_geometry: '+JSON.stringify(this._config.floorplan_geometry));
 
     if (this._config.title) yamlLines.push(`title: ${this._config.title}`);
     yamlLines.push(`canvas_height: ${this._config.canvas_height}`);
@@ -8323,6 +8528,7 @@ class SpatialLightColorCardEditor extends HTMLElement {
   }
 
   setConfig(config) {
+    if (config.easy_floorplan) config = SpatialLightColorCard.importEasyFloorplan(config.easy_floorplan,config.easy_floorplan_floor,config).config;
     this._config = JSON.parse(JSON.stringify(config));
     // Strip edit-session flags that older versions persisted into saved
     // configs — the next save then writes clean YAML. Edit mode itself
@@ -9240,6 +9446,22 @@ class SpatialLightColorCardEditor extends HTMLElement {
       <style>${this._editorStyles()}</style>
       <div class="card-config">
 
+
+        <!-- Easy Floorplan import -->
+        <div class="section collapsed" id="section-floorplan-import">
+          <div class="section-header" data-section="floorplan-import"><h3>Import Easy Floorplan</h3><span class="chevron">&#9660;</span></div>
+          <div class="section-body">
+            <div class="sublabel">Import a 2D floor from an existing Easy Floorplan card. Replaces this card's layout, not the source dashboard.</div>
+            <div class="input-row"><label for="efpDashboard">Dashboard URL path</label><input id="efpDashboard" type="text" placeholder="lovelace"><button id="efpLoadDashboard" class="add-ce-btn">Find cards</button></div>
+            <div class="input-row"><label for="efpJson">Or paste Easy Floorplan card JSON</label><textarea id="efpJson" rows="3" placeholder="Configuration JSON"></textarea><button id="efpLoadJson" class="add-ce-btn">Read configuration</button></div>
+            <div class="input-row"><label for="efpCard">Source card</label><select id="efpCard" disabled></select></div>
+            <div class="input-row"><label for="efpFloor">Floor</label><select id="efpFloor" disabled></select></div>
+            <div id="efpStatus" class="sublabel" role="status"></div>
+            <button id="efpApply" class="add-ce-btn" disabled>Import and replace layout</button>
+            ${config.floorplan_geometry?'<button id="efpRemove" class="add-ce-btn">Remove imported background (keep light positions)</button>':''}
+          </div>
+        </div>
+
         <!-- Entities Section -->
         <div class="section" id="section-entities">
           <div class="section-header" data-section="entities">
@@ -10153,8 +10375,74 @@ class SpatialLightColorCardEditor extends HTMLElement {
     });
   }
 
+
+  _attachEasyFloorplanImporter() {
+    const root=this.shadowRoot, byId=id=>root.getElementById(id);
+    const dashboard=byId('efpDashboard'),cards=byId('efpCard'),floors=byId('efpFloor'),status=byId('efpStatus'),apply=byId('efpApply');
+    if(!dashboard||!cards||!floors||!status||!apply)return;
+    dashboard.value=window.location.pathname.split('/').filter(Boolean)[0]||'lovelace';
+    let sources=[],choices=[],candidate=null;
+    const option=(select,label,value)=>{const o=document.createElement('option');o.textContent=label;o.value=value;select.appendChild(o);};
+    const clear=()=>{sources=[];choices=[];candidate=null;cards.replaceChildren();floors.replaceChildren();cards.disabled=true;floors.disabled=true;apply.disabled=true;};
+    const preview=()=>{
+      candidate=null;apply.disabled=true;
+      try {
+        const source=sources[Number(cards.value)]?.config, floor=choices[Number(floors.value)];
+        if(!source||!floor)return;
+        const result=SpatialLightColorCard.importEasyFloorplan(source,floor.id,this._config);
+        const c=result.config,p=c.floorplan_geometry;
+        candidate=c;
+        status.textContent=c.entities.length+' controllable/supported entities, '+p.walls.length+' walls, '+p.furniture.length+' furniture pieces, '+p.areas.length+' areas.'+(result.duplicates?' '+result.duplicates+' duplicate placements skipped.':'')+' Basic 2D appearance only; other source features and actions are not imported. Replaces existing light positions, canvas elements and glow walls.';
+        apply.disabled=false;
+      }catch(err){status.textContent=String(err.message||err);}
+    };
+    const chooseCard=()=>{
+      floors.replaceChildren();choices=[];floors.disabled=true;candidate=null;apply.disabled=true;
+      try {
+        const source=sources[Number(cards.value)]?.config;
+        if(!source)return;
+        choices=SpatialLightColorCard.easyFloorplanFloors(source);
+        choices.forEach((f,i)=>option(floors,f.name||f.id||'Floor '+(i+1),i));
+        const index=choices.findIndex(f=>f.id===source.defaultFloor);
+        if(index>=0)floors.value=String(index);
+        floors.disabled=!choices.length;preview();
+      }catch(err){status.textContent=String(err.message||err);}
+    };
+    const load=raw=>{
+      clear();
+      sources=SpatialLightColorCard.findEasyFloorplanCards(raw);
+      if(!sources.length){status.textContent='No Easy Floorplan cards found.';return;}
+      sources.forEach((c,i)=>option(cards,c.label,i));cards.disabled=false;chooseCard();
+    };
+    cards.addEventListener('change',chooseCard);floors.addEventListener('change',preview);
+    byId('efpLoadJson').addEventListener('click',()=>{try{load(JSON.parse(byId('efpJson').value));}catch(err){clear();status.textContent='Invalid JSON: '+String(err.message||err);}});
+    byId('efpLoadDashboard').addEventListener('click',async()=>{
+      const button=byId('efpLoadDashboard');
+      button.disabled=true;clear();status.textContent='Reading dashboard…';
+      try {
+        if(!this._hass?.callWS)throw Error('Home Assistant connection unavailable.');
+        const path=dashboard.value.trim().replace(/^\/+|\/+$/g,'');
+        let raw;
+        try {raw=await this._hass.callWS({type:'lovelace/config',...(path?{url_path:path}:{})});}
+        catch(err){if(path==='lovelace')raw=await this._hass.callWS({type:'lovelace/config'});else throw err;}
+        if(!button.isConnected)return;
+        load(raw);
+      }catch(err){if(button.isConnected)status.textContent='Could not read dashboard: '+String(err.message||err);}
+      finally{button.disabled=false;}
+    });
+    apply.addEventListener('click',()=>{
+      if(!candidate)return;
+      if(!window.confirm('Replace this card’s existing entity layout, background, canvas elements and glow walls with the selected floor? The source dashboard will not change.'))return;
+      this._config=candidate;this._fireConfigChanged();this._render();
+    });
+    byId('efpRemove')?.addEventListener('click',()=>{
+      delete this._config.floorplan_geometry;this._fireConfigChanged();this._render();
+    });
+  }
+
   _attachEditorListeners() {
     const root = this.shadowRoot;
+    this._attachEasyFloorplanImporter();
 
     // Section collapse
     root.querySelectorAll('.section-header').forEach(h => {

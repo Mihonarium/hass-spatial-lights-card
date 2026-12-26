@@ -1,0 +1,54 @@
+name: Card regression tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Logic regression tests
+        run: node --test tests/*.test.cjs
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Browser interaction regression tests
+        run: node --test tests/browser-regression.cjs
+      - name: Capture scene UI screenshots
+        run: node scripts/scene-ui-preview.cjs ui-previews
+      - name: Upload scene UI screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scene-ui-previews
+          path: ui-previews/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Record actual card demonstration
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          command -v ffmpeg >/dev/null || sudo apt-get install -y --no-install-recommends ffmpeg
+          DEMO_DPR=1 node scripts/record-demo.cjs hero demo-out
+          ffmpeg -hide_banner -loglevel error -y -i demo-out/hero-master.mp4 -c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart spatial-lights-demo.mp4
+      - name: Upload actual card demo
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: spatial-lights-demo
+          path: spatial-lights-demo.mp4
+          retention-days: 30
